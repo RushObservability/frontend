@@ -981,13 +981,10 @@ async function wizardSave() {
       name: wizardProviderName.value || wizardProvider.value,
       protocol,
       enabled: true,
-      jit_provisioning: true,
-      admission_policy: 'global_viewer',
       groups_claim: wizardGroupsClaim.value || 'groups',
       email_claim: wizardEmailClaim.value || 'email',
       first_name_claim: wizardFirstNameClaim.value || 'first_name',
       last_name_claim: wizardLastNameClaim.value || 'last_name',
-      default_group_id: '',
     }
     if (protocol === 'oidc') {
       data.issuer_url = wizardIssuerUrl.value
@@ -1002,6 +999,12 @@ async function wizardSave() {
     }
     if (ssoProvider.value.id) {
       data.id = ssoProvider.value.id
+      // Omit access fields so the API preserves the current policy, including
+      // changes another administrator made while this wizard was open.
+    } else {
+      data.jit_provisioning = true
+      data.admission_policy = 'global_viewer'
+      data.default_group_id = ''
     }
     const res = await api.saveSsoProvider(data as any)
     if (!ssoProvider.value.id) {
