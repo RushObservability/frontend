@@ -16,6 +16,7 @@ import type { TimeSeriesPanelSeries } from '../components/panels'
 import { useTimeRangePreference } from '../composables/useTimeRangePreference'
 import { loneMetricName, metricSelector } from '../lib/promqlNames'
 import { MAX_CHART_SERIES } from '../lib/chart'
+import { canShareQuery, publicQueryParams } from '../lib/queryUrl'
 import QueryDiagnosis from '../components/QueryDiagnosis.vue'
 import type { DiagnosticRequest } from '../lib/queryDiagnostics'
 import { alertTelemetryHint, matchesAlertSeries, readAlertSeries } from '../lib/alertEvidence'
@@ -499,6 +500,7 @@ async function loadHelpers() {
 
 // ═══ Share link ═══
 const shareCopied = ref(false)
+const shareDisabled = computed(() => !canShareQuery(metricsUrlState()))
 
 function buildShareUrl(): string {
   const href = router.resolve({ name: 'metrics', query: metricsUrlState() }).href
@@ -524,11 +526,12 @@ function metricsUrlState(): Record<string, string> {
 }
 
 function syncUrlState() {
-  const params = metricsUrlState()
+  const params = publicQueryParams(metricsUrlState())
   router.replace({ name: 'metrics', query: Object.keys(params).length ? params : undefined })
 }
 
 async function shareLink() {
+  if (shareDisabled.value) return
   const url = buildShareUrl()
   try {
     await navigator.clipboard.writeText(url)
@@ -573,6 +576,7 @@ let initializingTimeRange = true
 onMounted(async () => {
   labelCache.clear()
   const validRange = restoreFromUrl()
+  if (!canShareQuery(route.query)) await router.replace({ query: publicQueryParams(route.query) })
   loadHelpers()
   await nextTick()
   initializingTimeRange = false
@@ -601,11 +605,13 @@ watch(viewMode, () => {
       <h1 class="metrics-title">Metrics</h1>
       <div class="metrics-controls">
         <TimePicker v-model="selectedPreset" v-model:custom-range="customRange" />
-        <button class="share-btn" @click="shareLink" :title="shareCopied ? 'Copied!' : 'Copy shareable link'">
+        <button class="share-btn" @click="shareLink" :disabled="shareDisabled" :title="shareDisabled ? 'Queries containing credentials cannot be shared' : shareCopied ? 'Copied!' : 'Copy shareable link'">
           {{ shareCopied ? '&#10003; Copied' : '&#128279; Share' }}
         </button>
       </div>
     </div>
+
+    <p v-if="shareDisabled" class="text-secondary fs-11" role="status">This search contains credentials and cannot be shared.</p>
 
     <!-- Metrics-disabled notice: this page queries metric data. -->
     <div v-if="!metricsEnabled" class="empty-state card">
