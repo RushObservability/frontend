@@ -170,3 +170,16 @@ it('mirrors the server permission rules', async () => {
   expect(saved.canModify(privateByAlice)).toBe(false)
   scope.stop()
 })
+
+it.each([
+  ['Rush', 'rush_qry_' + 'a'.repeat(64)],
+  ['GitHub', 'ghp_' + 'b'.repeat(36)],
+])('rejects bare %s credentials before creating or updating a server query', async (_name, credential) => {
+  const { saved, scope } = await setup()
+  expect(await saved.save({ name: 'Credentials', search: credential, filters: [], groupBy: '', timePreset: 60 })).toBe(false)
+  expect(await saved.update('q1', { search: credential })).toBe(false)
+  expect(api.createSavedQuery).not.toHaveBeenCalled()
+  expect(api.updateSavedQuery).not.toHaveBeenCalled()
+  expect(saved.queries.value[0]!.search).toBe('timeout')
+  scope.stop()
+})

@@ -59,7 +59,7 @@ export function toSavedQueryInput(draft: SavedQueryDraft): SavedQueryInput {
 }
 
 function persist(key: string, queries: SavedQuery[]) {
-  try { localStorage.setItem(key, JSON.stringify(queries.slice(0, MAX_LOCAL_QUERIES))) } catch { /* best effort */ }
+  try { localStorage.setItem(key, JSON.stringify(queries.filter(query => !containsSensitiveMaterial(query)).slice(0, MAX_LOCAL_QUERIES))) } catch { /* best effort */ }
 }
 
 function errorMessage(e: unknown): string {
