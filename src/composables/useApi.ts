@@ -1631,6 +1631,18 @@ export function useApi() {
     })
   }
 
+  async function parseQuery(query: string, mode: 'logs' | 'spans'): Promise<{
+    filters: Array<{ field: string; op: string; value: string | number }>
+    search: string
+    confidence: number
+  }> {
+    return await request('/parse-query', {
+      method: 'POST',
+      body: JSON.stringify({ query, mode }),
+      invalidatesAnalytics: false,
+    })
+  }
+
   async function parsePromql(query: string, metricNames: string[] = []): Promise<{ promql: string; confidence: number }> {
     return await request('/parse-promql', {
       method: 'POST',
@@ -2298,7 +2310,7 @@ export function useApi() {
     getSsoStatus, listSsoProviders, saveSsoProvider, deleteSsoProvider, listIdpGroupMappings, createIdpGroupMapping, updateIdpGroupMapping, deleteIdpGroupMapping, createSetupToken, exchangeSetupToken, validateSetupSession, completeSetupSession,
     listGroups, createGroup, updateGroup, deleteGroup, setGroupTenants, getUserGroups, setUserGroups,
     listTenants, createTenant, deleteTenant, toggleTenant, setTenantAuthRequired, setTenantIngestAuthRequired, getTenantRetention, setTenantRetention, deleteTenantRetention, getTenantSignals, setTenantSignals, getGlobalRetention, setGlobalRetention,
-    listUsers, createUser, deleteUser, changeUserPassword, toggleUser, parsePromql,
+    listUsers, createUser, deleteUser, changeUserPassword, toggleUser, parseQuery, parsePromql,
     listInvestigationSessions, getInvestigationSession, deleteInvestigationSession, listInvestigationTemplates,
     bubbleUp,
     listMonitors, getMonitor, createMonitor, updateMonitor, deleteMonitor, listMonitorEvents, previewMonitor, forecastSeries, muteMonitor, unmuteMonitor, monitorAutocomplete, monitorSuggest,

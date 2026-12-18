@@ -32,7 +32,6 @@ import SignalTimelinePanel from '../components/panels/SignalTimelinePanel.vue'
 import { useTenant } from '../composables/useTenant'
 import { compareFindingStrength, compareFindingSummary, rankCompareFindings } from '../lib/compareFindings'
 import { parseNaturalQuery, type NlChip, type NlMode } from '../lib/nlQuery'
-import { authenticatedFetch } from '../composables/authSession'
 import { removeLegacyStorageKey, storageUserId, userScopedStorageKey } from '../composables/storageScope'
 import { usePollingTask, type PollingRunContext } from '../composables/usePollingTask'
 import { useTimeRangePreference } from '../composables/useTimeRangePreference'
@@ -3857,19 +3856,12 @@ async function callLlmParse() {
   if (!nlInput.value.trim() || nlLoading.value) return
   nlLoading.value = true
   try {
-    const res = await authenticatedFetch('/api/v1/parse-query', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query: nlInput.value, mode: nlParseMode() }),
-    })
-    if (res.ok) {
-      const data = await res.json()
-      nlChips.value = (data.filters ?? []).map((f: { field: string; op: string; value: string | number }) => ({
-        field: f.field, op: f.op, value: f.value,
-      }))
-      nlSearch.value = data.search ?? ''
-      nlConfidence.value = data.confidence ?? 0.9
-    }
+    const data = await api.parseQuery(nlInput.value, nlParseMode())
+    nlChips.value = (data.filters ?? []).map(f => ({
+      field: f.field, op: f.op, value: f.value,
+    }))
+    nlSearch.value = data.search ?? ''
+    nlConfidence.value = data.confidence ?? 0.9
   } catch {
     // Silently fall back to rule-based result already displayed
   } finally {
