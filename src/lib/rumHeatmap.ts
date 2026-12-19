@@ -29,16 +29,11 @@ export function heatmapDots(points: RumHeatmapPoint[], pageWidth: number, pageHe
 }
 
 /**
- * Turn the max-scroll histogram (sessions whose deepest scroll fell in each
- * 10% bucket) into "reached at least this depth" rows, shallowest first.
+ * Scroll-depth rows, shallowest first. Each bucket counts the sessions that
+ * reached at least that depth, so the share is relative to the 0% bucket.
  */
 export function scrollDepthRows(scroll: Array<{ depth_pct: number; sessions: number }>): Array<{ depth: number; sessions: number; share: number }> {
-  const buckets = [...scroll].sort((a, b) => b.depth_pct - a.depth_pct)
-  const total = buckets.reduce((sum, bucket) => sum + bucket.sessions, 0)
-  let reached = 0
-  const rows = buckets.map(bucket => {
-    reached += bucket.sessions
-    return { depth: bucket.depth_pct, sessions: reached, share: total ? reached / total : 0 }
-  })
-  return rows.reverse()
+  const rows = [...scroll].sort((a, b) => a.depth_pct - b.depth_pct)
+  const total = rows.reduce((most, row) => Math.max(most, row.sessions), 0)
+  return rows.map(row => ({ depth: row.depth_pct, sessions: row.sessions, share: total ? row.sessions / total : 0 }))
 }

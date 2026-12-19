@@ -1393,7 +1393,8 @@ export interface RumIssue {
   app_versions: string[]
   sample_stack: string
   status: RumIssueStatus
-  buckets: Array<{ ts: string; count: number }>
+  /** `ts` is the bucket start in epoch seconds. */
+  buckets: Array<{ ts: number; count: number }>
 }
 
 export interface RumIssueOccurrence {
@@ -1475,14 +1476,6 @@ export interface RumHeatmap {
   clicks: RumHeatmapPoint[]
   scroll: Array<{ depth_pct: number; sessions: number }>
   rage_clicks: RumHeatmapPoint[]
-}
-
-export interface RumReplaySession {
-  session_id: string
-  start: string
-  end: string
-  bytes: number
-  chunks: number
 }
 
 export type RumReplayMode = 'always' | 'on-error'

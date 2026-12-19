@@ -95,7 +95,6 @@ import type {
   RumPageVitalRow,
   RumPageBackendEndpoint,
   RumHeatmap,
-  RumReplaySession,
   RumRemoteConfig,
   ArgoApp,
   ArgoAppDetail,
@@ -1426,10 +1425,6 @@ export function useApi() {
     return request(`/rum/replay/${encodePathSegment(sessionId)}`)
   }
 
-  function rumReplaySessions(appName: string): Promise<{ session_ids: string[]; sessions?: RumReplaySession[] }> {
-    return request(`/rum/replay/available/${encodePathSegment(appName)}`)
-  }
-
   async function deleteRumReplay(sessionId: string): Promise<void> {
     await request(`/rum/replay/${encodePathSegment(sessionId)}`, { method: 'DELETE' })
   }
@@ -2389,7 +2384,7 @@ export function useApi() {
     getUsageMeteringSummary, getUsageMeteringBreakdown, getUsageMeteringTenantBreakdown, getUsageMeteringTenants,
     rumApps, queryRumEvents, rumVitals, rumPages, rumErrors, rumSessions, rumSession, rumCohorts,
     rumSummary, rumAnalyticsOverview, rumBreakdown, rumPageVitals, rumPageBackend, rumHeatmap, rumSessionTraces,
-    rumTraceSession, rumErrorDetail, setRumErrorStatus, rumReplay, rumReplaySessions, deleteRumReplay,
+    rumTraceSession, rumErrorDetail, setRumErrorStatus, rumReplay, deleteRumReplay,
     getRumConfig, setRumConfig, listRumSourceMaps, deleteRumSourceMap,
     promQuery, promQueryRange, promLabels, promLabelValues,
     getArgoApps, getArgoApp, getArgoAppSets,

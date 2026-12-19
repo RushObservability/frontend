@@ -25,15 +25,16 @@ describe('heatmap scaling', () => {
     expect(heatmapDots([{ x_pct: 0.1, y_px: 1, count: 1, fixed: false }], 0, 800, 1)).toEqual([])
   })
 
-  it('turns the max-scroll histogram into reach rows', () => {
+  it('orders reach rows by depth relative to the sessions that loaded the page', () => {
     expect(scrollDepthRows([
       { depth_pct: 100, sessions: 1 },
-      { depth_pct: 0, sessions: 2 },
-      { depth_pct: 50, sessions: 1 },
+      { depth_pct: 0, sessions: 4 },
+      { depth_pct: 50, sessions: 2 },
     ])).toEqual([
       { depth: 0, sessions: 4, share: 1 },
       { depth: 50, sessions: 2, share: 0.5 },
       { depth: 100, sessions: 1, share: 0.25 },
     ])
+    expect(scrollDepthRows([{ depth_pct: 0, sessions: 0 }])).toEqual([{ depth: 0, sessions: 0, share: 0 }])
   })
 })
