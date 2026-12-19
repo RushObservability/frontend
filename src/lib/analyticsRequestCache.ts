@@ -397,7 +397,7 @@ export function invalidateAnalyticsRequests(target?: { userId?: string; tenant?:
 export function isIdempotentAnalyticsPost(route: string, method: string): boolean {
   if (method.toUpperCase() !== 'POST') return false
   if (route === '/query/execute') return true
-  return /^\/(?:query(?:\/count|\/timeseries|\/group|\/scatter)?|explore\/search|logs(?:\/context|\/detail|\/histogram|\/count|\/group|\/patterns)?|stats|bubbleup|rum\/(?:query|vitals|pages|errors|sessions)|monitors\/(?:preview|suggest))$/.test(route)
+  return /^\/(?:query(?:\/count|\/timeseries|\/group|\/scatter)?|explore\/search|logs(?:\/context|\/detail|\/histogram|\/count|\/group|\/patterns)?|stats|bubbleup|rum\/(?:query|vitals|pages|errors|sessions|summary|heatmap|page-backend|analytics\/(?:overview|breakdown))|monitors\/(?:preview|suggest))$/.test(route)
     || /^\/funnels\/[^/]+\/run$/.test(route)
     || /^\/anomaly-events\/[^/]+\/analyze$/.test(route)
 }

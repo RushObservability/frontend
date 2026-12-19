@@ -152,3 +152,10 @@ export function fmtAxis(n: number): string {
 function trim(n: number): string {
   return (Math.round(n * 10) / 10).toString()
 }
+
+/** Line through evenly spaced values in a `width` × `height` box, zero at the bottom. */
+export function sparklinePath(values: number[], width: number, height: number): string {
+  if (values.length < 2) return ''
+  const max = Math.max(...values, 1)
+  return straightLinePath(values.map((value, i) => [(i / (values.length - 1)) * width, height - 1 - (value / max) * (height - 2)]))
+}

@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import { relatedProfileLocation } from '../lib/profiles'
 import { useFeatures } from '../composables/useFeatures'
-import type { TraceResponse, SpanNode, NotebookCellDraft } from '../types'
+import type { TraceResponse, SpanNode, NotebookCellDraft, RumTraceSession } from '../types'
 import VirtualTable from '../components/VirtualTable.vue'
 import TraceWaterfall from '../components/TraceWaterfall.vue'
 import { errorSpanInsights, serviceColor as traceServiceColor } from '../lib/traceWaterfall'
@@ -22,7 +22,23 @@ const trace = shallowRef<TraceResponse | null>(null)
 const selectedSpan = ref<SpanNode | null>(null)
 const relatedProfile = computed(() => selectedSpan.value ? relatedProfileLocation(selectedSpan.value.service_name, selectedSpan.value.timestamp, selectedSpan.value.duration_ns) : null)
 
+// Browser traces link back to the RUM session that started them; most traces have none (404).
+const rumSession = ref<RumTraceSession | null>(null)
+const rumSessionLink = computed(() => {
+  const session = rumSession.value
+  if (!session?.session_id || !session.app_name) return null
+  const at = parseUtcTimestamp(session.timestamp || '')
+  return {
+    name: 'rum-session',
+    params: { appName: session.app_name, sessionId: session.session_id },
+    query: Number.isFinite(at) ? { at: String(at) } : {},
+  }
+})
+
 onMounted(async () => {
+  if (features.value.rum !== false) {
+    api.rumTraceSession(props.traceId).then(session => { rumSession.value = session }).catch(() => { /* no RUM session */ })
+  }
   try {
     trace.value = await api.getTrace(props.traceId)
   } catch {
@@ -325,6 +341,9 @@ function investigateTrace() {
           <span class="tstat-label">services</span>
         </div>
         <div class="tstat-divider" />
+        <RouterLink v-if="rumSessionLink" class="btn-investigate" :to="rumSessionLink">
+          {{ rumSession?.has_replay ? 'RUM session replay' : 'RUM session' }}
+        </RouterLink>
         <AddToNotebookButton :build="notebookDraft" />
         <button v-if="features.sre_agent" class="btn-investigate" @click="investigateTrace">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">

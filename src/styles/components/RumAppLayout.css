@@ -70,6 +70,8 @@
 .rum-page-nav {
   display: flex;
   gap: 20px;
+  overflow-x: auto;
+  scrollbar-width: thin;
   margin: 0 0 22px;
   border-bottom: 1px solid var(--border-subtle);
 }
@@ -80,9 +82,11 @@
   font-size: 12px;
   font-weight: 600;
   text-decoration: none;
+  white-space: nowrap;
 }
 .rum-page-nav a:hover { color: var(--text-primary); }
-.rum-page-nav a[aria-current="page"] {
+.rum-page-nav a[aria-current="page"],
+.rum-page-nav a.is-current {
   color: var(--text-primary);
   border-bottom-color: var(--accent);
 }

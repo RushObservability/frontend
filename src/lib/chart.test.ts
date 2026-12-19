@@ -7,6 +7,7 @@ import {
   straightBandPath,
   niceMax,
   fmtAxis,
+  sparklinePath,
   resolveTimeDomain,
   type Pt,
 } from './chart'
@@ -164,5 +165,12 @@ describe('fmtAxis', () => {
 
   it('trims a single decimal in the 1–10 range', () => {
     expect(fmtAxis(3.45)).toBe('3.5')
+  })
+})
+
+describe('sparklinePath', () => {
+  it('spreads values across the box with zero at the bottom', () => {
+    expect(sparklinePath([0, 2, 4], 100, 22)).toBe('M0,21 L50,11 L100,1')
+    expect(sparklinePath([5], 100, 22)).toBe('')
   })
 })

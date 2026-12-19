@@ -880,9 +880,11 @@ export interface ApiKey {
   name: string
   prefix: string
   tenant_id: string
-  key_type: 'query' | 'ingest' | 'legacy'
+  key_type: 'query' | 'ingest' | 'rum' | 'legacy'
   /** Query keys: `viewer` or `write`. Empty for ingest keys and on older APIs. */
   role?: ApiKeyRole | ''
+  /** RUM keys: browser origins allowed to send with this key. Empty allows any origin. */
+  allowed_origins?: string[]
   /** Query keys: may use the SRE agent and natural-language search. Absent on older APIs. */
   agent?: boolean
   signals: string[]
@@ -1143,6 +1145,8 @@ export interface GlobalRetention {
   effective_logs: number
   effective_metrics: number
   effective_apm: number
+  /** Session replay TTL, separate from the APM cap. Absent on older APIs. */
+  rum_replay_retention_days?: number
 }
 
 // ── Group types ──
@@ -1277,15 +1281,6 @@ export interface RumPageStats {
   error_count: number
 }
 
-export interface RumErrorGroup {
-  ErrorMessage: string
-  ErrorType: string
-  count: number
-  affected_sessions: number
-  last_seen: string
-  sample_stack: string
-}
-
 export interface RumCohort {
   week_start: string
   new_users: number
@@ -1313,11 +1308,187 @@ export interface RumSessionSummary {
   error_count: number
   duration_s: number
   first_seen: string
+  // Rollup fields from the extended sessions endpoint.
+  session_id: string
+  user_id: string
+  anonymous_id: string
+  start: string
+  end: string
+  duration_ms: number
+  entry_page: string
+  exit_page: string
+  page_views: number
+  frustration_count: number
+  console_error_count: number
+  click_count: number
+  os: string
+  device: string
+  country: string
+  environment: string
+  has_replay: boolean
+  activity_score: number
+}
+
+export type RumSessionSort = 'recent' | 'errors' | 'frustration' | 'duration' | 'activity'
+
+export interface RumSessionsRequest {
+  app_name?: string
+  time_range: { from: string; to: string }
+  filters: Filter[]
+  sort?: RumSessionSort
+  has_replay?: boolean
+  has_error?: boolean
+  has_frustration?: boolean
+  limit?: number
+  offset?: number
 }
 
 export interface RumAppEntry {
   AppName: string
   cnt: number
+}
+
+export interface RumSummary {
+  sessions: number
+  users: number
+  visitors: number
+  page_views: number
+  errors: number
+  error_sessions: number
+  /** error_sessions / sessions, 0..1 */
+  error_rate: number
+  avg_load_ms: number
+  /** 0..1 */
+  bounce_rate: number
+}
+
+export interface RumSessionTrace {
+  trace_id: string
+  timestamp: string
+  name: string
+  status: string
+  http_status: number
+  duration_ms: number
+  service: string
+}
+
+export interface RumTraceSession {
+  session_id: string
+  app_name: string
+  timestamp: string
+  has_replay: boolean
+}
+
+export type RumIssueStatus = 'active' | 'resolved' | 'ignored'
+
+export interface RumIssue {
+  fingerprint: string
+  error_type: string
+  message: string
+  count: number
+  sessions: number
+  users: number
+  first_seen: string
+  last_seen: string
+  app_versions: string[]
+  sample_stack: string
+  status: RumIssueStatus
+  /** `ts` is the bucket start in epoch seconds. */
+  buckets: Array<{ ts: number; count: number }>
+}
+
+export interface RumIssueOccurrence {
+  session_id: string
+  timestamp: string
+  page_path: string
+  user_id: string
+  trace_id: string
+  has_replay: boolean
+}
+
+export interface RumStackFrame {
+  function: string
+  file: string
+  line: number
+  column: number
+  source_line?: string
+}
+
+export interface RumIssueDetail extends RumIssue {
+  occurrences: RumIssueOccurrence[]
+  symbolicated_stack?: RumStackFrame[] | null
+}
+
+export interface RumSourceMap {
+  app_version: string
+  file_url_suffix: string
+  uploaded_at: string
+  bytes: number
+}
+
+export interface RumAnalyticsTotals {
+  visitors: number
+  sessions: number
+  page_views: number
+  bounce_rate: number
+  avg_session_duration_ms: number
+}
+
+export type RumBreakdownDimension = 'path' | 'entry_page' | 'exit_page' | 'referrer' | 'referrer_domain'
+  | 'utm_source' | 'utm_medium' | 'utm_campaign' | 'browser' | 'os' | 'device' | 'country' | 'language'
+
+export interface RumBreakdownRow {
+  value: string
+  visitors: number
+  sessions: number
+  page_views: number
+  bounce_rate: number
+}
+
+/** A `/rum/vitals` row grouped by page. The value column follows the requested percentile. */
+export interface RumPageVitalRow {
+  PagePath?: string
+  page_path?: string
+  VitalName: string
+  value?: number
+  p75?: number
+  good_pct?: number
+  needs_improvement_pct?: number
+  poor_pct?: number
+}
+
+export interface RumPageBackendEndpoint {
+  service: string
+  name: string
+  count: number
+  p75_ms: number
+  error_rate: number
+}
+
+export interface RumHeatmapPoint {
+  x_pct: number
+  y_px: number
+  count: number
+  fixed: boolean
+}
+
+export interface RumHeatmap {
+  clicks: RumHeatmapPoint[]
+  scroll: Array<{ depth_pct: number; sessions: number }>
+  rage_clicks: RumHeatmapPoint[]
+}
+
+export type RumReplayMode = 'always' | 'on-error'
+export type RumReplayPrivacy = 'mask' | 'mask-user-input' | 'allow'
+
+/** Remote SDK config for one app. Null fields fall back to the SDK's local config. */
+export interface RumRemoteConfig {
+  enabled: boolean | null
+  sample_rate: number | null
+  replay_enabled: boolean | null
+  replay_sample_rate: number | null
+  replay_mode: RumReplayMode | null
+  replay_privacy: RumReplayPrivacy | null
 }
 
 // ── ArgoCD types ──
