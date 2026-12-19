@@ -14,6 +14,7 @@ import type { HistoryEntry } from '../composables/useQueryHistory'
 import TimePicker from '../components/TimePicker.vue'
 import AddToNotebookButton from '../components/notebook/AddToNotebookButton.vue'
 import { filtersToSearch } from '../lib/searchQuery'
+import { canShareQuery, publicQueryParams } from '../lib/queryUrl'
 import ContextMenu from '../components/ContextMenu.vue'
 import PanelCard from '../components/PanelCard.vue'
 import VirtualTable from '../components/VirtualTable.vue'
@@ -31,7 +32,6 @@ import SignalTimelinePanel from '../components/panels/SignalTimelinePanel.vue'
 import { useTenant } from '../composables/useTenant'
 import { compareFindingStrength, compareFindingSummary, rankCompareFindings } from '../lib/compareFindings'
 import { parseNaturalQuery, type NlChip, type NlMode } from '../lib/nlQuery'
-import { authenticatedFetch } from '../composables/authSession'
 import { removeLegacyStorageKey, storageUserId, userScopedStorageKey } from '../composables/storageScope'
 import { usePollingTask, type PollingRunContext } from '../composables/usePollingTask'
 import { useTimeRangePreference } from '../composables/useTimeRangePreference'
@@ -3856,19 +3856,12 @@ async function callLlmParse() {
   if (!nlInput.value.trim() || nlLoading.value) return
   nlLoading.value = true
   try {
-    const res = await authenticatedFetch('/api/v1/parse-query', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query: nlInput.value, mode: nlParseMode() }),
-    })
-    if (res.ok) {
-      const data = await res.json()
-      nlChips.value = (data.filters ?? []).map((f: { field: string; op: string; value: string | number }) => ({
-        field: f.field, op: f.op, value: f.value,
-      }))
-      nlSearch.value = data.search ?? ''
-      nlConfidence.value = data.confidence ?? 0.9
-    }
+    const data = await api.parseQuery(nlInput.value, nlParseMode())
+    nlChips.value = (data.filters ?? []).map(f => ({
+      field: f.field, op: f.op, value: f.value,
+    }))
+    nlSearch.value = data.search ?? ''
+    nlConfidence.value = data.confidence ?? 0.9
   } catch {
     // Silently fall back to rule-based result already displayed
   } finally {
@@ -3889,6 +3882,7 @@ function applyNlQuery() {
 
 // ═══ Share link ═══
 const shareCopied = ref(false)
+const shareDisabled = computed(() => !canShareQuery(buildQueryParams()))
 const pendingDeepLink = ref<{ trace: string; span: string } | null>(null)
 const pendingLatencyDeepLink = ref<PendingLatencyDeepLink | null>(null)
 // Deep-link to a specific log line: target timestamp (ns) parsed from the URL,
@@ -3967,7 +3961,7 @@ let restoringUrlState = true
 function syncUrlState() {
   if (restoringUrlState) return
   if (alertScopeError.value || serviceTagError.value) return
-  const query = buildQueryParams()
+  const query = publicQueryParams(buildQueryParams())
   router.replace({ query })
 }
 
@@ -3977,6 +3971,7 @@ function finishUrlRestore() {
 }
 
 async function shareLink() {
+  if (shareDisabled.value) return
   const url = buildShareUrl()
   try {
     await navigator.clipboard.writeText(url)
@@ -4145,6 +4140,7 @@ async function doExport() {
 
 onMounted(async () => {
   restoreFromUrl()
+  if (!canShareQuery(route.query)) await router.replace({ query: publicQueryParams(route.query) })
   await restoreSavedQueryLink()
   await loadLogViews()
   loadServices()
@@ -4968,6 +4964,7 @@ watch(() => route.query.log_view, (id) => {
         :view-mode="viewMode"
         :live="liveMode"
         :share-copied="shareCopied"
+        :share-disabled="shareDisabled"
         @set-mode="mode => { setViewMode(mode); if (mode === 'logs') tracesOnly = false }"
         @toggle-live="toggleLive"
         @export="openExport"
@@ -5025,6 +5022,7 @@ watch(() => route.query.log_view, (id) => {
           </QueryHistory>
         </template>
       </ExploreSearchToolbar>
+      <p v-if="shareDisabled" class="text-secondary fs-11" role="status">This search contains credentials and cannot be shared.</p>
 
       <div v-if="alertScopeError" class="log-view-warning" role="alert">
         This alert link has an invalid time range or filter.

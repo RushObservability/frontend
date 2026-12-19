@@ -73,13 +73,15 @@ export function clearTenantScopedStorage(tenant: string): void {
 export function containsSensitiveMaterial(value: unknown): boolean {
   const sensitiveKey = /(?:^|[.\s_-])(?:password|passwd|token|api[_-]?key|client[_-]?secret|authorization|dsn|secret)(?:$|[.\s_-])/i
   const sensitiveText = /(?:password|passwd|token|api[_-]?key|client[_-]?secret|authorization|dsn|secret)["'\s]*[:=]|\bBearer\s+\S+|:\/\/[^\s/]+:[^\s/]+@|-----BEGIN [A-Z ]*PRIVATE KEY-----/i
+  // Bare credentials also appear in free-text searches, without a field name.
+  const credentialValue = /\b(?:rush_(?:qry|ing)_[A-Za-z0-9]{32,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{40,})\b/
   const seen = new Set<object>()
   let visited = 0
   const isSensitiveKey = (key: string) => sensitiveKey.test(key.replace(/([a-z])([A-Z])/g, '$1_$2'))
   function inspect(item: unknown, depth: number): boolean {
     if (++visited > 10_000 || depth > 32) return true
     if (typeof item === 'string') {
-      if (item.length > 100_000 || sensitiveText.test(item)) return true
+      if (item.length > 100_000 || sensitiveText.test(item) || credentialValue.test(item)) return true
       if (/^\s*[\[{]/.test(item)) {
         try { return inspect(JSON.parse(item), depth + 1) } catch { /* free-form query */ }
       }
