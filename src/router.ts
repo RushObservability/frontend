@@ -185,9 +185,21 @@ const router = createRouter({
       props: true,
     },
     {
-      // Replay is temporarily disabled; keep old links from opening a blank view.
+      path: '/rum/:appName/sessions',
+      name: 'rum-sessions',
+      component: () => import('./views/RumSessionsView.vue'),
+      props: true,
+    },
+    {
+      path: '/rum/:appName/sessions/:sessionId',
+      name: 'rum-session',
+      component: () => import('./views/RumSessionView.vue'),
+      props: true,
+    },
+    {
+      // Replay links from before the session page.
       path: '/rum/:appName/replay/:sessionId',
-      redirect: to => `/rum/${encodeURIComponent(String(to.params.appName))}`,
+      redirect: to => ({ name: 'rum-session', params: to.params, query: to.query }),
     },
     {
       path: '/integrations',

@@ -78,7 +78,7 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
   },
   {
     id: 'rum', label: 'RUM', path: '/rum', icon: '◎', group: 'observe',
-    routeNames: ['rum', 'rum-detail'], feature: 'rum', enabledByDefault: true,
+    routeNames: ['rum', 'rum-detail', 'rum-cohorts', 'rum-sessions', 'rum-session', 'rum-errors', 'rum-error', 'rum-analytics', 'rum-heatmaps', 'rum-settings'], feature: 'rum', enabledByDefault: true,
     keywords: ['browser', 'sessions', 'frontend'],
   },
   {
