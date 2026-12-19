@@ -10,7 +10,7 @@ import { useTenant } from '../composables/useTenant'
 import { useTimeRangePreference } from '../composables/useTimeRangePreference'
 import type { Filter, RumRecord } from '../types'
 import { parseSearchQuery } from '../lib/searchQuery'
-import { nsToMs } from '../lib/rumTime'
+import { formatDurationMs, nsToMs } from '../lib/rumTime'
 
 const route = useRoute()
 const router = useRouter()
@@ -67,7 +67,7 @@ function eventText(row: RumRecord): string {
   switch (row.EventType) {
     case 'error':
     case 'console': return row.ErrorMessage
-    case 'web_vital': return `${row.VitalName} ${row.VitalValue}`
+    case 'web_vital': return `${row.VitalName} ${row.VitalName === 'CLS' ? row.VitalValue.toFixed(3) : formatDurationMs(row.VitalValue)}`
     case 'interaction':
     case 'frustration': return row.InteractionTarget || row.EventName
     case 'resource': return row.EventName
