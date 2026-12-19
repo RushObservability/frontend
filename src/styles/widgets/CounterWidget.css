@@ -10,16 +10,16 @@
 }
 .counter-value {
   color: var(--text-primary);
-  font-size: clamp(28px, 4cqw, 40px);
+  font-size: clamp(28px, 9.5cqw, 52px);
   font-weight: 650;
   line-height: 1;
   letter-spacing: -.045em;
   font-variant-numeric: tabular-nums;
 }
 .counter-unit {
-  margin-left: 5px;
+  margin-left: 8px;
   color: var(--text-muted);
-  font-size: .32em;
+  font-size: max(12px, .38em);
   font-weight: 600;
   letter-spacing: .02em;
 }

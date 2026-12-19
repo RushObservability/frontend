@@ -22,6 +22,11 @@ describe('pie calculations', () => {
     expect(sorted.total).toBe(30)
     expect(original.slices.map(s => s.color)).toEqual(sorted.slices.map(s => s.color))
   })
+  it('uses severity colors only when the whole breakdown consists of log levels', () => {
+    const groups = [{ key: 'WARN', count: 4 }, { key: 'ERROR', count: 2 }, { key: 'INFO', count: 9 }]
+    expect(buildPie({ groups }).slices.map(s => s.color)).toEqual(['#3b82f6', '#d97706', '#e5584f'])
+    expect(buildPie({ groups: [{ key: 'ERROR', count: 1 }, { key: 'worker', count: 2 }] }).slices[1]!.color).toBe('#3b82f6')
+  })
   it('does not draw zero, invalid, negative, or overflowing data', () => {
     expect(buildPie({}).slices).toEqual([])
     const result = buildPie({ groups: [{ key: 'zero', count: 0 }, { key: 'negative', count: -1 }, { key: 'bad', count: Infinity }, { key: 'ok', count: 7 }] })

@@ -6,7 +6,7 @@ import { useAuth } from '../composables/useAuth'
 import { useWidgetData } from '../composables/useWidgetData'
 import { substitute } from '../composables/useVarSubst'
 import { provideChartHover } from '../composables/useChartHover'
-import type { DashboardWithWidgets, Widget, WidgetData, DeployMarker, DashboardVariable, NotebookCellDraft } from '../types'
+import type { DashboardWithWidgets, Widget, WidgetData, DeployMarker, DashboardVariable, NotebookCellDraft, TimeDomain } from '../types'
 import { VAR_ALL } from '../types'
 import WidgetWrapper from '../components/widgets/WidgetWrapper.vue'
 import WidgetEditor from '../components/widgets/WidgetEditor.vue'
@@ -15,10 +15,10 @@ import VariableEditor from '../components/widgets/VariableEditor.vue'
 import DashboardHistory from '../components/widgets/DashboardHistory.vue'
 import TimePicker from '../components/TimePicker.vue'
 import { usePollingTask } from '../composables/usePollingTask'
-import { defaultPanelCaption, formatPanelRange, formatPanelSource } from '../components/panels/panelPresentation'
+import { formatPanelRange, formatPanelSource } from '../components/panels/panelPresentation'
 import type { PieStyle, PieCalculation, PieSort } from '../lib/pie'
 import { useTimeRangePreference } from '../composables/useTimeRangePreference'
-import { dashboardRefreshOptions, dashboardViewDefaults } from '../lib/dashboardDefaults'
+import { dashboardRefreshOptions, dashboardViewDefaults, dashboardExactRange, type DashboardRange } from '../lib/dashboardDefaults'
 import { useDashboardTv } from '../composables/useDashboardTv'
 
 const props = defineProps<{ id: string }>()
@@ -44,7 +44,8 @@ const editMode = ref(false)
 const dashMinutes = useTimeRangePreference()
 const loadingDashboard = ref(true)
 let disposed = false
-let applyingDefaults = false
+const exactRange = ref(dashboardExactRange(route.query))
+const invalidRange = ref(!exactRange.value && ('from' in route.query || 'to' in route.query))
 const savingDefaults = ref(false)
 const defaultsSaved = ref(false)
 const showAddWidget = ref(false)
@@ -85,20 +86,21 @@ function addToNotebook(widget: Widget) {
     query_config: { ...widget.query_config } as unknown as Record<string, unknown>,
     // The notebook resolves $variables with the values selected here.
     display_config: { ...widget.display_config, widget_type: widget.widget_type, variables: { ...varValues.value } },
-    from: new Date(to.getTime() - dashMinutes.value * 60_000).toISOString(),
-    to: to.toISOString(),
+    from: exactRange.value?.from ?? new Date(to.getTime() - dashMinutes.value * 60_000).toISOString(),
+    to: exactRange.value?.to ?? to.toISOString(),
   }
 }
-const panelRangeLabel = computed(() => formatPanelRange(dashMinutes.value))
+const panelRangeLabel = computed(() => {
+  const range = exactRange.value
+  if (!range) return formatPanelRange(dashMinutes.value)
+  const seconds = Math.round((Date.parse(range.to) - Date.parse(range.from)) / 1000)
+  if (seconds < 60) return `${seconds}s`
+  if (seconds % 60) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`
+  return formatPanelRange(seconds / 60)
+})
 
 function panelSourceLabel(widget: Widget): string {
   return formatPanelSource(widget.query_config)
-}
-
-function panelCaption(widget: Widget): string {
-  return (widget.display_config?.caption as string)
-    || (widget.display_config?.description as string)
-    || defaultPanelCaption(widget.widget_type)
 }
 
 // Initialise selected values from the URL (?var-<name>=) or the variable's default.
@@ -132,13 +134,28 @@ async function loadVarOptions() {
   varOptions.value = opts
 }
 
-// Dashboard time range → reload every widget, and reflect in the URL.
-watch(dashMinutes, (m) => {
-  if (!dashboard.value || applyingDefaults) return
+// An absolute selection pauses the rolling window without overwriting its defaults.
+function setWindow(range: DashboardRange | null, minutes = dashMinutes.value) {
+  invalidRange.value = !!range && !dashboardExactRange(range)
+  exactRange.value = range
+  if (invalidRange.value) {
+    refreshLoop.stop()
+    widgetRefreshController?.abort()
+    return
+  }
+  if (!range) dashMinutes.value = minutes
   defaultsSaved.value = false
-  router.replace({ query: { ...route.query, t: String(m) }, hash: route.hash })
+  router.replace({ query: { ...route.query, t: String(dashMinutes.value), from: range?.from, to: range?.to }, hash: route.hash })
+  setRefresh(refreshInterval.value, false)
   loadAllWidgetData()
-}, { flush: 'sync' })
+}
+
+function zoomDashboard({ from, to }: TimeDomain) {
+  const start = Math.floor(from) * 1000
+  const end = Math.ceil(to) * 1000
+  if (end <= start) return
+  setWindow({ from: new Date(start).toISOString(), to: new Date(end).toISOString() })
+}
 
 function onVarChange(name: string, value: string) {
   varValues.value = { ...varValues.value, [name]: value }
@@ -156,9 +173,9 @@ let widgetRefreshController: AbortController | null = null
 let widgetRefreshGeneration = 0
 let widgetRefreshScope = ''
 const widgetRequests = new Map<string, symbol>()
-interface WidgetRefreshContext { generation: number; variables: Record<string, string>; minutes: number }
+interface WidgetRefreshContext { generation: number; variables: Record<string, string>; minutes: number; range: DashboardRange | null }
 
-const isAutoRefreshing = computed(() => refreshInterval.value > 0)
+const isAutoRefreshing = computed(() => !invalidRange.value && !exactRange.value && refreshInterval.value > 0)
 const refreshLabel = computed(() => {
   if (!lastRefreshedAt.value) return 'Waiting for data'
   return `Updated ${lastRefreshedAt.value.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
@@ -322,9 +339,7 @@ async function loadDashboard() {
   try {
     dashboard.value = await api.getDashboard(props.id)
     const defaults = dashboardViewDefaults(dashboard.value.defaults, route.query, dashMinutes.value)
-    applyingDefaults = true
     dashMinutes.value = defaults.time_range_minutes
-    applyingDefaults = false
     refreshInterval.value = defaults.refresh_interval_secs
     await loadVarOptions()
     initVarValues()
@@ -352,15 +367,16 @@ async function loadAllWidgetData() {
 }
 
 async function refreshAllWidgetData(rethrow: boolean, signal?: AbortSignal) {
-  if (!dashboard.value || disposed || signal?.aborted) return
+  if (!dashboard.value || disposed || signal?.aborted || invalidRange.value) return
   const widgets = [...dashboard.value.widgets]
   const variables = { ...varValues.value }
   const minutes = dashMinutes.value
-  const scope = JSON.stringify([dashboard.value.id, widgets.map(w => [w.id, w.widget_type, w.query_config]), variables, minutes])
+  const range = exactRange.value
+  const scope = JSON.stringify([dashboard.value.id, range, widgets.map(w => [w.id, w.widget_type, w.query_config]), variables, minutes])
   if (widgetRefreshRequest && widgetRefreshScope === scope && !widgetRefreshController?.signal.aborted) return widgetRefreshRequest
   widgetRefreshController?.abort()
   const controller = new AbortController()
-  const context = { generation: ++widgetRefreshGeneration, variables, minutes }
+  const context = { generation: ++widgetRefreshGeneration, variables, minutes, range }
   const onAbort = () => controller.abort(signal?.reason)
   signal?.addEventListener('abort', onAbort, { once: true })
   if (widgetRefreshScope !== scope) {
@@ -386,16 +402,17 @@ async function refreshAllWidgetData(rethrow: boolean, signal?: AbortSignal) {
 }
 
 async function loadSingleWidget(widget: Widget, rethrow = false, signal?: AbortSignal, context: WidgetRefreshContext = {
-  generation: widgetRefreshGeneration, variables: { ...varValues.value }, minutes: dashMinutes.value,
+  generation: widgetRefreshGeneration, variables: { ...varValues.value }, minutes: dashMinutes.value, range: exactRange.value,
 }) {
   const request = Symbol()
   widgetRequests.set(widget.id, request)
   const isCurrent = () => !disposed && !signal?.aborted && context.generation === widgetRefreshGeneration
     && widgetRequests.get(widget.id) === request && dashboard.value?.widgets.some(w => w.id === widget.id)
-  widgetLoadingMap.value[widget.id] = true
+  // Keep mounted charts and their local selections across same-scope refreshes.
+  widgetLoadingMap.value[widget.id] = !widgetDataMap.value[widget.id] || !!widgetErrorMap.value[widget.id]
   widgetErrorMap.value[widget.id] = null
   try {
-    const data = await fetchWidgetData(widget, context.variables, context.minutes, signal, undefined, { kind: 'dashboard', id: props.id })
+    const data = await fetchWidgetData(widget, context.variables, context.minutes, signal, context.range ?? undefined, { kind: 'dashboard', id: props.id })
     if (isCurrent()) widgetDataMap.value[widget.id] = data
   } catch (e: any) {
     if (!isCurrent()) return
@@ -414,7 +431,7 @@ function setRefresh(secs: number, updateUrl = true) {
     router.replace({ query: { ...route.query, refresh: String(secs) }, hash: route.hash })
   }
   refreshLoop.stop()
-  if (secs > 0) {
+  if (secs > 0 && !exactRange.value && !invalidRange.value) {
     refreshLoop.setIntervalMs(secs * 1000)
     refreshLoop.start()
   }
@@ -455,6 +472,7 @@ async function handleSaveWidget(data: any) {
       const updated = await api.updateWidget(props.id, editingWidget.value.id, data)
       const idx = dashboard.value.widgets.findIndex(w => w.id === editingWidget.value!.id)
       if (idx >= 0) dashboard.value.widgets[idx] = updated
+      delete widgetDataMap.value[updated.id]
       loadSingleWidget(updated)
     } else {
       // Append new widgets below existing ones rather than stacking at (1,1).
@@ -543,6 +561,7 @@ function widgetStyle(widget: Widget) {
     gridColumn: `${pos.col} / span ${pos.col_span}`,
     gridRow: `${pos.row} / span ${pos.row_span}`,
     '--widget-row-span': pos.row_span,
+    '--widget-order': pos.row * 12 + pos.col,
   }
 }
 </script>
@@ -573,9 +592,11 @@ function widgetStyle(widget: Widget) {
           TV mode
         </button>
         <button class="share-btn" @click="shareLink" :title="shareCopied ? 'Copied!' : 'Copy a link with the current time and variables'">
+          <svg v-if="!shareCopied" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6.5 5 9 2.5a3.2 3.2 0 0 1 4.5 4.5L11 9.5M5 6.5 2.5 9A3.2 3.2 0 0 0 7 13.5L9.5 11M5.5 10.5l5-5"/></svg>
           {{ shareCopied ? '✓ Link copied' : 'Share view' }}
         </button>
         <button v-if="dashboard" class="share-btn" type="button" title="See earlier versions of this dashboard" @click="showHistory = true">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 2.5v4h4M1.8 6a6.2 6.2 0 1 1 .6 5M8 4.5V8l2.5 1.5"/></svg>
           History
         </button>
         <button v-if="canWrite" class="btn-edit" :class="{ active: editMode }" @click="editMode = !editMode">
@@ -587,10 +608,13 @@ function widgetStyle(widget: Widget) {
     <section v-if="!tvMode" class="dashboard-control-deck" aria-label="Dashboard time and refresh controls">
       <div class="control-cluster time-control">
         <span class="control-label">TIME RANGE</span>
-        <TimePicker v-model="dashMinutes" />
+        <TimePicker include-seconds :model-value="dashMinutes" v-model:custom-range="exactRange"
+          @update:model-value="setWindow(exactRange, $event)" />
+        <button v-if="exactRange || invalidRange" type="button" class="share-btn reset-zoom" @click="setWindow(null)">Reset zoom</button>
       </div>
       <div class="control-divider"></div>
-      <div class="control-cluster refresh-control">
+      <div v-if="exactRange || invalidRange" class="paused-label">Auto-refresh paused</div>
+      <div v-else class="control-cluster refresh-control">
         <span class="control-label">REFRESH</span>
         <select
           class="refresh-select mono"
@@ -602,22 +626,26 @@ function widgetStyle(widget: Widget) {
             {{ opt.label }}
           </option>
         </select>
-        <button class="refresh-now" title="Refresh all widgets now" aria-label="Refresh all widgets now" @click="loadAllWidgetData">↻</button>
+        <button class="refresh-now" title="Refresh all widgets now" aria-label="Refresh all widgets now" @click="loadAllWidgetData">
+          <svg viewBox="0 0 16 16" width="15" height="15" stroke="currentColor" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2v4h-4M14 6a6 6 0 1 0 0 4"/></svg>
+        </button>
       </div>
       <div class="refresh-status mono" :class="{ live: isAutoRefreshing }">
+        <span v-if="!exactRange && dashboard?.widgets.some(widget => widget.widget_type === 'timeseries') && !editMode" class="zoom-hint">Drag on a time series to zoom</span>
         <span class="refresh-dot"></span>
         {{ isAutoRefreshing ? `Live · ${refreshLabel}` : refreshLabel }}
       </div>
     </section>
 
-    <div v-if="editMode && canWrite && !tvMode" class="dashboard-defaults">
+    <div v-if="editMode && canWrite && !tvMode && !invalidRange" class="dashboard-defaults">
       <div class="dashboard-defaults-copy">
         <strong>Default view</strong>
-        <span>Save the current time range and refresh interval for everyone opening this dashboard.</span>
+        <span v-if="exactRange">Reset zoom to save a rolling time range as the default.</span>
+        <span v-else>Save the current time range and refresh interval for everyone opening this dashboard.</span>
         <span v-if="defaultsApi.error.value" class="defaults-error" role="alert">{{ defaultsApi.error.value }}</span>
         <span v-else-if="defaultsSaved" class="defaults-success" role="status">Dashboard defaults saved.</span>
       </div>
-      <button class="share-btn" type="button" :disabled="loadingDashboard || savingDefaults || !defaultsChanged" @click="saveDefaults">
+      <button class="share-btn" type="button" :disabled="!!exactRange || loadingDashboard || savingDefaults || !defaultsChanged" @click="saveDefaults">
         {{ savingDefaults ? 'Saving…' : 'Save as defaults' }}
       </button>
     </div>
@@ -625,7 +653,8 @@ function widgetStyle(widget: Widget) {
     <div v-if="editMode" class="edit-mode-bar">
       <div class="edit-mode-copy">
         <span class="edit-mode-mark">EDIT</span>
-        <span>Drag panels to move them. Use the corner handle to resize.</span>
+        <span class="desktop-layout-tip">Drag panels to move them. Use the corner handle to resize.</span>
+        <span class="stacked-layout-tip">Panels are stacked on this screen. Use a wider window to move them.</span>
       </div>
       <div class="edit-mode-actions">
         <button class="btn-edit" @click="showVarEditor = true">Manage variables</button>
@@ -669,6 +698,7 @@ function widgetStyle(widget: Widget) {
       <button v-if="canWrite && !tvMode" class="btn-add empty-add" @click="editMode = true; openAddWidget()">Add first panel</button>
     </div>
 
+    <p v-else-if="invalidRange" role="alert" class="text-secondary">Choose a valid time range of up to 365 days or reset the zoom.</p>
     <div v-else ref="gridRef" class="widget-grid">
       <div
         v-for="widget in dashboard?.widgets || []"
@@ -682,7 +712,7 @@ function widgetStyle(widget: Widget) {
           :type="widget.widget_type"
           :display-config="widget.display_config"
           :description="(widget.display_config?.description as string) || ''"
-          :caption="panelCaption(widget)"
+          :caption="(widget.display_config?.caption as string) || ''"
           :source-label="panelSourceLabel(widget)"
           :range-label="panelRangeLabel"
           :unit="(widget.display_config?.unit as string) || ''"
@@ -699,6 +729,10 @@ function widgetStyle(widget: Widget) {
           :error="widgetErrorMap[widget.id]"
           :edit-mode="editMode"
           :notebookable="canWrite && !tvMode"
+          :expandable="!tvMode"
+          :zoomed="!!exactRange"
+          @range-select="zoomDashboard"
+          @reset-zoom="setWindow(null)"
           @add-to-notebook="addToNotebook(widget)"
           @edit="editWidget(widget)"
           @duplicate="duplicateWidget(widget)"

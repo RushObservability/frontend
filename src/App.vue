@@ -1182,6 +1182,7 @@ button {
 
 @media (max-width: 760px) {
   .topbar {
+    flex-basis: auto;
     height: auto;
     min-height: 64px;
     flex-wrap: wrap;
@@ -1199,6 +1200,9 @@ button {
   .tenant-name, .theme-toggle, .env-badge { display: none; }
   .topbar-right { gap: 6px; }
   .global-search kbd { display: none; }
+}
+.main:has(> .dashboard-page:not(.dashboard-page--tv)) {
+  padding: clamp(16px, 1.6vw, 28px) clamp(12px, 1.6vw, 32px) calc(48px + env(safe-area-inset-bottom));
 }
 .app--dashboard-tv .app-frame { min-height: 100dvh; }
 .app--dashboard-tv .main { padding: 0; }

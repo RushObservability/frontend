@@ -1,4 +1,5 @@
 .ts-widget {
+  min-width: 0;
   height: 100%;
   position: relative;
   display: flex;
@@ -13,6 +14,8 @@
   cursor: crosshair;
 }
 .ts-svg {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
 }
@@ -48,7 +51,7 @@
 }
 .ts-axis-label {
   position: absolute;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font: 500 var(--panel-chart-axis-size) / 1 var(--font-mono);
   font-variant-numeric: tabular-nums;
   letter-spacing: -.025em;
@@ -91,26 +94,7 @@
   opacity: 0.6;
   vector-effect: non-scaling-stroke;
 }
-/* Multi-series (metrics/PromQL) legend */
-.ts-legend {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 12px;
-  min-height: 26px;
-  overflow-x: auto;
-  padding: 3px 6px;
-  border-top: 1px solid var(--border-subtle);
-  font-size: 10px;
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-}
-.ts-legend--shared:not(.ts-legend--inspecting) { visibility: hidden; }
 .ts-series-cap { margin: 0; padding: 2px 6px; font-size: 10px; color: var(--text-muted); }
-.ts-legend-item { display: inline-flex; align-items: center; flex: 0 0 auto; gap: 5px; max-width: 240px; overflow: hidden; white-space: nowrap; }
-.ts-legend-dot { width: 8px; height: 3px; border-radius: 1px; flex-shrink: 0; }
-.ts-legend-name { overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); }
-.ts-legend-val { color: var(--text-primary); font-variant-numeric: tabular-nums; }
 
 /* Shared crosshair and screen-space marker. */
 .ts-crosshair,
@@ -132,9 +116,20 @@
   border-inline: 1px solid var(--accent);
   background: var(--accent-soft);
 }
-.ts-plot:focus-visible, .ts-legend:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
-.ts-readout-time { flex-shrink: 0; color: var(--text-secondary); }
-.ts-legend--inspecting { border-top-color: var(--border-default); }
+.ts-plot:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.ts-readout-time {
+  position: absolute;
+  z-index: 3;
+  pointer-events: none;
+  bottom: 0;
+  transform: translateX(-50%);
+  background: var(--text-primary);
+  color: var(--bg-surface);
+  padding: 3px 6px;
+  font: 500 11px/1.2 var(--font-mono);
+  border-radius: var(--r-sm);
+  white-space: nowrap;
+}
 
 .ts-series-hit { cursor: pointer; }
 .ts-series-hit-line {

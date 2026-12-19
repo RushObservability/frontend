@@ -61,8 +61,8 @@ describe('time-series area fill', () => {
       ],
       displayMode: 'stacked-lines',
     })
-    expect(html).toMatch(/d="M60,12 L542,12 L542,110\.18 L60,110\.18 Z" class="ch-area ts-stacked-area" style="color:#3b82f6/)
-    expect(html).toMatch(/d="M60,110\.18 L542,110\.18 L542,120 L60,120 Z" class="ch-area ts-stacked-area" style="color:#e5584f/)
+    expect(html).toMatch(/d="M60,40\.8 L542,40\.8 L542,112\.8 L60,112\.8 Z" class="ch-area ts-stacked-area" style="color:#3b82f6/)
+    expect(html).toMatch(/d="M60,112\.8 L542,112\.8 L542,120 L60,120 Z" class="ch-area ts-stacked-area" style="color:#e5584f/)
   })
 
   it('can show stacked lines without their area fill', async () => {

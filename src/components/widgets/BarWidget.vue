@@ -18,7 +18,7 @@ const total = computed(() =>
 <template>
   <div class="bar-widget">
     <div v-for="group in groups" :key="group.key" class="bar-row">
-      <div class="bar-label mono">{{ group.key || '(empty)' }}</div>
+      <div class="bar-label" :title="group.key">{{ group.key || '(empty)' }}</div>
       <div class="bar-track">
         <div
           class="bar-fill"

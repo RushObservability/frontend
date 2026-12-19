@@ -76,6 +76,7 @@ const descriptionId = `panel-${panelId}-description`
         </button>
       </div>
       <div class="panel-header-right">
+        <span v-if="sourceLabel && !caption" class="panel-source panel-source--inline">{{ sourceLabel }}</span>
         <span v-if="rangeLabel" class="panel-range mono">{{ rangeLabel }}</span>
         <slot name="actions" />
       </div>
@@ -111,9 +112,9 @@ const descriptionId = `panel-${panelId}-description`
       <slot name="legend" />
     </div>
 
-    <footer v-if="(caption || sourceLabel || $slots.footer) && !loading" class="panel-footer">
+    <footer v-if="(caption || $slots.footer) && !loading" class="panel-footer">
       <p v-if="caption" class="panel-caption">{{ caption }}</p>
-      <span v-if="sourceLabel" class="panel-source mono">{{ sourceLabel }}</span>
+      <span v-if="sourceLabel && caption" class="panel-source mono">{{ sourceLabel }}</span>
       <slot name="footer" />
     </footer>
   </section>

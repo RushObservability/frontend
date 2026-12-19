@@ -25,10 +25,12 @@ withDefaults(defineProps<StatPanelProps>(), {
     :range-label="rangeLabel"
     :loading="loading"
     :error="error"
+    :empty="!Number.isFinite(value)"
+    empty-title="No samples in this range"
     variant="stat"
   >
     <template v-if="$slots.actions" #actions><slot name="actions" /></template>
-    <CounterWidget :value="value" :label="label" :unit="unit" :tone="tone" :precision="precision" />
+    <CounterWidget v-if="value != null" :value="value" :label="label" :unit="unit" :tone="tone" :precision="precision" />
     <slot name="details" />
     <template v-if="$slots.footer" #footer><slot name="footer" /></template>
   </PanelCard>

@@ -23,7 +23,7 @@ test('duplicate metric panels both render and keep refreshing', async ({ page })
       // Both panel subscriptions must be present before the shared read settles.
       await new Promise(resolve => setTimeout(resolve, 50))
       const end = Number(url.searchParams.get('end'))
-      body = { status: 'success', data: { resultType: 'matrix', result: [{ metric: { __name__: 'cpu' }, values: [[end - 60, '1'], [end, '2']] }] } }
+      body = { status: 'success', data: { resultType: 'matrix', result: [{ metric: { __name__: 'cpu' }, values: [[end - 60, '1'], [end, String(queries + 1)]] }] } }
     }
     await route.fulfill({ contentType: 'application/json', body: queryReply(route, body) })
   })
@@ -33,7 +33,8 @@ test('duplicate metric panels both render and keep refreshing', async ({ page })
   for (let refresh = 1; refresh <= 3; refresh++) {
     await page.clock.fastForward(31_000)
     await expect.poll(() => queries).toBe(refresh + 1)
-    await expect(page.locator('.ts-legend')).toHaveCount(2)
+    // Refresh keeps both charts mounted. Wait for both new values before advancing the clock.
+    await expect(page.locator('.ts-legend-val')).toHaveText([String(refresh + 2), String(refresh + 2)])
   }
   await expect(page.getByText('Panel unavailable', { exact: true })).toHaveCount(0)
 })

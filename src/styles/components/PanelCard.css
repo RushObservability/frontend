@@ -4,8 +4,8 @@
   --panel-chart-total-size: 1.3125rem;
   --panel-chart-value-size: .75rem;
   --panel-chart-label-size: .625rem;
-  --panel-chart-axis-size: .5625rem;
-  --panel-chart-caption-size: .5625rem;
+  --panel-chart-axis-size: max(11px, .6875rem);
+  --panel-chart-caption-size: .6875rem;
   position: relative;
   display: flex;
   min-width: 0;
@@ -36,8 +36,20 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-3);
-  padding: 0 16px;
+  padding: 0 12px 0 14px;
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.panel-card--chart .panel-header,
+.panel-card--stat .panel-header,
+.panel-card--bar .panel-header { border-bottom: none; }
+.panel-card:not(.panel-card--table) .panel-header + .panel-body { padding-top: 0; }
+.panel-source--inline { margin-right: 4px; }
+@container (max-width: 460px) {
+  .panel-source--inline { display: none; }
+}
+@container (max-width: 340px) {
+  .panel-header-right .panel-range { display: none; }
 }
 
 .panel-header-left,
@@ -57,7 +69,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 650;
   line-height: 1.2;
   letter-spacing: -.01em;
@@ -116,11 +128,8 @@
 .panel-info:focus-visible .panel-info-tip { display: block; }
 
 .panel-range {
-  padding: 2px 6px;
+  padding: 0 5px;
   color: var(--text-muted);
-  background: var(--bg-raised);
-  border: 1px solid var(--border-subtle);
-  border-radius: 2px;
   font-size: 10px;
   line-height: 1.45;
 }
@@ -166,7 +175,7 @@
   min-width: 0;
   flex: 1 1 auto;
   overflow: hidden;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -174,9 +183,8 @@
 
 .panel-source {
   flex: 0 0 auto;
-  font-size: 7px;
-  letter-spacing: .07em;
-  text-transform: uppercase;
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .panel-loading {

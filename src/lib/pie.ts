@@ -8,6 +8,11 @@ export interface PieData {
 }
 const COLORS = ['#3b82f6', '#47b881', '#e5584f', '#8b5cf6', '#d97706', '#db2777', '#0891b2', '#65a30d', '#6366f1', '#0f766e']
 
+const severityColors = new Map([
+  ['TRACE', '#64748b'], ['DEBUG', '#8b5cf6'], ['INFO', '#3b82f6'],
+  ['WARN', '#d97706'], ['WARNING', '#d97706'], ['ERROR', '#e5584f'], ['FATAL', '#be123c'],
+])
+
 function seriesValue(points: [number, number][], calculation: PieCalculation): number {
   const finite = points.filter(([time, value]) => Number.isFinite(time) && Number.isFinite(value))
   if (!finite.length) return NaN
@@ -25,7 +30,10 @@ export function buildPie(data: PieData, calculation: PieCalculation = 'last', so
   const positive = raw.filter(item => Number.isFinite(item.value) && item.value > 0)
   // Assign colors before sorting, in label order, so refreshing or sorting preserves identity.
   const names = [...new Set(positive.map(item => item.name))].sort()
-  const colors = new Map(names.map((name, i) => [name, COLORS[i % COLORS.length]!]))
+  const severity = names.every(name => severityColors.has(name.toUpperCase()))
+  const colors = new Map(names.map((name, i) => [
+    name, severity ? severityColors.get(name.toUpperCase())! : COLORS[i % COLORS.length]!,
+  ]))
   const total = positive.reduce((sum, item) => sum + item.value, 0)
   if (!Number.isFinite(total)) return { slices: [] as PieSlice[], total: 0, omitted: raw.length }
   const slices = positive.map((item, i) => ({ ...item, id: `${i}:${item.name}`, percent: item.value / total * 100, color: colors.get(item.name)! }))
