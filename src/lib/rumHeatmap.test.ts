@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { heatmapDots, scrollDepthRows } from './rumHeatmap'
+import { heatmapDots, scrollDepthRows, viewportRange } from './rumHeatmap'
 
 describe('heatmap scaling', () => {
   it('maps viewport fractions and page offsets onto the scaled background', () => {
@@ -36,5 +36,12 @@ describe('heatmap scaling', () => {
       { depth: 100, sessions: 1, share: 0.25 },
     ])
     expect(scrollDepthRows([{ depth_pct: 0, sessions: 0 }])).toEqual([{ depth: 0, sessions: 0, share: 0 }])
+  })
+})
+
+describe('viewportRange', () => {
+  it('keeps clicks within 10% of the background recording width', () => {
+    expect(viewportRange([{ type: 4, data: { href: 'https://x', width: 800, height: 600 } }])).toEqual({ viewport_min: 720, viewport_max: 880 })
+    expect(viewportRange([{ type: 2, data: {} }])).toBeNull()
   })
 })

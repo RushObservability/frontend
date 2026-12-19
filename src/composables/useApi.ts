@@ -1401,7 +1401,7 @@ export function useApi() {
     return request('/rum/page-backend', post(req))
   }
 
-  function rumHeatmap(req: { app_name: string; page_path: string; time_range: { from: string; to: string } }): Promise<RumHeatmap> {
+  function rumHeatmap(req: { app_name: string; page_path: string; time_range: { from: string; to: string }; viewport_min?: number; viewport_max?: number }): Promise<RumHeatmap> {
     return request('/rum/heatmap', post(req))
   }
 

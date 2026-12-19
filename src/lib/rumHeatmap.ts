@@ -37,3 +37,14 @@ export function scrollDepthRows(scroll: Array<{ depth_pct: number; sessions: num
   const total = rows.reduce((most, row) => Math.max(most, row.sessions), 0)
   return rows.map(row => ({ depth: row.depth_pct, sessions: row.sessions, share: total ? row.sessions / total : 0 }))
 }
+
+/**
+ * Viewport bounds for the clicks drawn over a background recording: within 10%
+ * of its width (as PostHog's default viewport accuracy), so clicks made at
+ * other layouts do not land on the wrong elements. Null without a meta event.
+ */
+export function viewportRange(events: Array<{ type: number; data: unknown }>): { viewport_min: number; viewport_max: number } | null {
+  const width = Number((events.find(event => event.type === 4)?.data as { width?: number } | undefined)?.width)
+  if (!(width > 0)) return null
+  return { viewport_min: Math.round(width * 0.9), viewport_max: Math.round(width * 1.1) }
+}

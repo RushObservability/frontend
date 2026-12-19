@@ -8,7 +8,7 @@ import { useApi } from '../composables/useApi'
 import { useRumTimeRange } from '../composables/useRumTimeRange'
 import { useTenant } from '../composables/useTenant'
 import type { RumHeatmap } from '../types'
-import { heatmapDots, scrollDepthRows } from '../lib/rumHeatmap'
+import { heatmapDots, scrollDepthRows, viewportRange } from '../lib/rumHeatmap'
 import { nsToMs } from '../lib/rumTime'
 import { createReplayer, FULL_SNAPSHOT, replayEvents, type RrwebReplayer } from '../lib/rrwebPlayer'
 
@@ -30,6 +30,7 @@ const heatmap = ref<RumHeatmap | null>(null)
 const heatmapFailed = ref(false)
 const background = ref<'idle' | 'loading' | 'none' | 'ready' | 'error'>('idle')
 const sessionId = ref('')
+const viewport = ref<{ viewport_min: number; viewport_max: number } | null>(null)
 
 const frameEl = ref<HTMLElement | null>(null)
 const canvasEl = ref<HTMLCanvasElement | null>(null)
@@ -68,10 +69,17 @@ watch([page, timeRange, activeTenant], async ([pagePath], _old, onCleanup) => {
   heatmap.value = null
   heatmapFailed.value = false
   background.value = 'idle'
+  viewport.value = null
   if (!pagePath) return
-  api.rumHeatmap({ app_name: props.appName, page_path: pagePath, time_range: timeRange.value })
-    .then(res => { if (current) heatmap.value = res })
-    .catch(() => { if (current) heatmapFailed.value = true })
+  let requested = false
+  const loadHeatmap = (range: ReturnType<typeof viewportRange>) => {
+    if (!current || requested) return
+    requested = true
+    viewport.value = range
+    api.rumHeatmap({ app_name: props.appName, page_path: pagePath, time_range: timeRange.value, ...range })
+      .then(res => { if (current) heatmap.value = res })
+      .catch(() => { if (current) heatmapFailed.value = true })
+  }
 
   background.value = 'loading'
   try {
@@ -87,6 +95,7 @@ watch([page, timeRange, activeTenant], async ([pagePath], _old, onCleanup) => {
     if (!current) return
     if (!id) {
       background.value = 'none'
+      loadHeatmap(null)
       return
     }
     const [replay, session] = await Promise.all([api.rumReplay(id), api.rumSession(id)])
@@ -94,15 +103,20 @@ watch([page, timeRange, activeTenant], async ([pagePath], _old, onCleanup) => {
     if (!current) return
     if (!events.some(event => event.type === FULL_SNAPSHOT)) {
       background.value = 'none'
+      loadHeatmap(null)
       return
     }
+    // Only clicks made at roughly this width line up with this background.
+    loadHeatmap(viewportRange(events))
     sessionId.value = id
     background.value = 'ready'
     await nextTick()
     const pageview = (session.events ?? []).find(event => event.EventType === 'pageview' && event.PagePath === pagePath)
     await renderBackground(events, pageview ? nsToMs(pageview.Timestamp) : 0, () => current)
   } catch {
-    if (current) background.value = 'error'
+    if (!current) return
+    background.value = 'error'
+    loadHeatmap(null)
   }
 }, { immediate: true })
 
@@ -208,7 +222,7 @@ onBeforeUnmount(destroyReplayer)
           <div class="rum-panel">
             <div class="rum-panel-head">
               <h3 class="rum-panel-title">{{ mode === 'clicks' ? 'Clicks' : 'Rage clicks' }}</h3>
-              <span class="rum-note">{{ points.length }} spots</span>
+              <span class="rum-note">{{ points.length }} spots<template v-if="viewport"> · {{ viewport.viewport_min }}–{{ viewport.viewport_max }} px viewports</template></span>
             </div>
             <EmptyState v-if="background === 'loading'" title="Loading page snapshot…" tone="loading" compact />
             <EmptyState v-else-if="background === 'error'" title="Could not load the page snapshot" tone="error" compact />

@@ -186,11 +186,14 @@ test('changes an error status and opens an occurrence at the error time', async 
 
 test('draws heatmap clicks over a styled replay snapshot', async ({ page }) => {
   const csp = watchCsp(page)
-  await stub(page)
+  const requests: Array<{ path: string; method: string; body: unknown }> = []
+  await stub(page, requests)
   await page.goto('/rum/shop/heatmaps')
   await expect(page.getByLabel('Page')).toHaveValue('/cart')
   await expect(page.getByRole('img', { name: '1 click spots on /cart' })).toBeVisible()
   await expect.poll(() => replayedStyles(page, '.rum-heatmap-stage iframe')).toMatchObject({ color: 'rgb(255, 0, 0)', margin: '7px', padding: '3px' })
   await expect(page.getByRole('meter', { name: 'Reached 50%' })).toHaveAttribute('aria-valuenow', '50')
+  // Clicks from other viewport widths would land on the wrong elements.
+  expect(requests.filter(r => r.path === '/api/v1/rum/heatmap').at(-1)?.body).toMatchObject({ viewport_min: 720, viewport_max: 880 })
   expect(csp).toEqual([])
 })
