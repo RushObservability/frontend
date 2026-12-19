@@ -8,6 +8,7 @@ import RumAppLayout from '../components/RumAppLayout.vue'
 import RumStackTrace from '../components/RumStackTrace.vue'
 import { useApi } from '../composables/useApi'
 import { useAuth } from '../composables/useAuth'
+import { useModalFocus } from '../composables/useModalFocus'
 import type { RumRecord, RumSessionTrace } from '../types'
 import {
   activeItemIndex,
@@ -51,6 +52,13 @@ const totalMs = ref(0)
 const currentMs = ref(0)
 const copied = ref(false)
 let frame = 0
+let recorded: { width: number; height: number } | null = null
+
+// Full window: the replay and timeline cover the page; Esc, focus and scroll lock work like a modal.
+const fullWindow = ref(false)
+const layoutEl = ref<HTMLElement | null>(null)
+const fullButton = ref<HTMLElement | null>(null)
+const { handleModalKeydown } = useModalFocus(() => fullWindow.value, layoutEl, () => { fullWindow.value = false }, fullButton)
 
 const kinds = ref(new Set<InspectorKind>(INSPECTOR_KINDS))
 const levels = ref(new Set<InspectorLevel>(INSPECTOR_LEVELS))
@@ -149,13 +157,26 @@ async function startPlayer() {
 
 /** Scale the recorded viewport into the stage; CSSOM writes keep the app's style CSP intact. */
 function fit(player: RrwebReplayer, dimension: { width: number; height: number }) {
+  recorded = dimension
   const box = stage.value
   if (!box) return
-  const scale = fitScale(dimension.width, dimension.height, box.clientWidth, window.innerHeight * 0.62)
-  player.wrapper.style.transform = `scale(${scale})`
+  // In full window the stage stretches to the space left by the controls; in the page it takes the replay's height.
+  if (fullWindow.value) box.style.height = ''
+  const scale = fitScale(dimension.width, dimension.height, box.clientWidth, fullWindow.value ? box.clientHeight : window.innerHeight * 0.62)
+  const left = Math.max(0, (box.clientWidth - dimension.width * scale) / 2)
+  const top = fullWindow.value ? Math.max(0, (box.clientHeight - dimension.height * scale) / 2) : 0
+  player.wrapper.style.transform = `translate(${left}px, ${top}px) scale(${scale})`
   player.wrapper.style.transformOrigin = 'top left'
-  box.style.height = `${Math.ceil(dimension.height * scale)}px`
+  if (!fullWindow.value) box.style.height = `${Math.ceil(dimension.height * scale)}px`
 }
+
+function refit() {
+  if (replayer.value && recorded) fit(replayer.value, recorded)
+}
+
+watch(fullWindow, () => nextTick(refit))
+window.addEventListener('resize', refit)
+onBeforeUnmount(() => window.removeEventListener('resize', refit))
 
 function tick() {
   const player = replayer.value
@@ -280,7 +301,17 @@ async function deleteReplay() {
       <EmptyState v-if="loading" title="Loading session…" tone="loading" compact />
       <EmptyState v-else-if="failed" title="Could not load this session" tone="error" compact />
 
-      <div v-else class="rum-session-layout">
+      <div
+        v-else
+        ref="layoutEl"
+        class="rum-session-layout"
+        :class="{ 'is-full': fullWindow }"
+        :role="fullWindow ? 'dialog' : undefined"
+        :aria-modal="fullWindow ? 'true' : undefined"
+        :aria-label="fullWindow ? 'Session replay, full window' : undefined"
+        tabindex="-1"
+        @keydown="fullWindow && handleModalKeydown($event)"
+      >
         <div class="rum-player-col">
           <div class="rum-panel rum-player">
             <template v-if="hasReplay">
@@ -316,6 +347,7 @@ async function deleteReplay() {
                 </div>
                 <label class="rum-check"><input v-model="skipInactive" type="checkbox" /> Skip inactivity</label>
                 <button type="button" class="rum-btn" :disabled="!replayer" @click="copyLink">{{ copied ? 'Copied' : 'Copy link at current time' }}</button>
+                <button ref="fullButton" type="button" class="rum-btn" @click="fullWindow = !fullWindow">{{ fullWindow ? 'Exit full window' : 'Full window' }}</button>
               </div>
             </template>
             <EmptyState
@@ -326,7 +358,7 @@ async function deleteReplay() {
             />
           </div>
 
-          <div v-if="facts" class="rum-panel">
+          <div v-if="facts && !fullWindow" class="rum-panel">
             <DataTable class="rum-facts" bare>
               <caption class="sr-only">Session environment</caption>
               <tbody>

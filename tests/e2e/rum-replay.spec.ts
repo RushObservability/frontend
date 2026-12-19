@@ -143,6 +143,29 @@ test('plays a session replay with a merged, playback-synced inspector', async ({
 
 })
 
+test('expands the replay and timeline to the full window and back', async ({ page }) => {
+  await stub(page)
+  await page.goto('/rum/shop/sessions/sess-1')
+  const frame = page.locator('.rum-stage iframe')
+  const width = async () => (await frame.boundingBox())?.width ?? 0
+  // The 800 × 600 recording is scaled down to fit the page.
+  await expect.poll(width).toBeLessThan(800)
+  const inPage = await width()
+
+  await page.getByRole('button', { name: 'Full window' }).click()
+  const full = page.getByRole('dialog', { name: 'Session replay, full window' })
+  const viewport = page.viewportSize()!
+  expect(await full.boundingBox()).toEqual({ x: 0, y: 0, width: viewport.width, height: viewport.height })
+  await expect(full.getByRole('complementary', { name: 'Session timeline' })).toBeVisible()
+  await expect(full.getByRole('button', { name: 'Exit full window' })).toBeFocused()
+  await expect.poll(width).toBeGreaterThan(inPage)
+
+  await page.keyboard.press('Escape')
+  await expect(full).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Full window' })).toBeFocused()
+  await expect.poll(width).toBe(inPage)
+})
+
 test('lists sessions with filters and the frustration preset', async ({ page }) => {
   const requests: Array<{ path: string; method: string; body: unknown }> = []
   await stub(page, requests)
