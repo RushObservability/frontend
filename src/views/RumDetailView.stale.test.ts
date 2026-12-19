@@ -11,7 +11,7 @@ function between(start: string, end: string): string {
 
 describe('RUM app detail', () => {
   it('ignores app data for an older time range', () => {
-    const fetchData = between('async function fetchData()', 'async function openSession(')
+    const fetchData = between('async function fetchData()', 'function openSession(')
     expect(fetchData).toContain('const generation = ++dataGeneration')
     const guard = fetchData.indexOf('if (generation !== dataGeneration) return')
     expect(guard).toBeGreaterThan(fetchData.indexOf('await Promise.all('))
@@ -19,11 +19,8 @@ describe('RUM app detail', () => {
     expect(fetchData).toContain('if (generation === dataGeneration) loadingData.value = false')
   })
 
-  it('ignores a previously opened session', () => {
-    const openSession = between('async function openSession(', 'function closeSessionDetail(')
-    expect(openSession).toContain('const generation = ++sessionGeneration')
-    expect(openSession).toContain('if (generation === sessionGeneration) sessionEvents.value = res.events')
-    expect(openSession).toContain('if (generation === sessionGeneration) sessionEvents.value = []')
-    expect(openSession).toContain('if (generation === sessionGeneration) sessionDetailLoading.value = false')
+  it('sends old ?session= links to the session page', () => {
+    const mounted = between('onMounted(() => {', 'fetchData()')
+    expect(mounted).toContain("router.replace({ name: 'rum-session', params: { appName: props.appName, sessionId: q.session } })")
   })
 })
