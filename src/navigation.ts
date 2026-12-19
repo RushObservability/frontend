@@ -59,7 +59,7 @@ export const NAVIGATION_SUBMENUS: NavigationSubmenu[] = [
 export const NAVIGATION_ITEMS: NavigationItem[] = [
   {
     id: 'explore', label: 'Explore', path: '/', icon: '⌁', group: 'observe',
-    routeNames: ['explore', 'trace', 'logs', 'traces', 'log-views'], mobilePrimary: true,
+    routeNames: ['explore', 'explore-rum', 'trace', 'logs', 'traces', 'log-views'], mobilePrimary: true,
     keywords: ['search', 'traces', 'logs', 'apm'],
   },
   {

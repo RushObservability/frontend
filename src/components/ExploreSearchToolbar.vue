@@ -1,14 +1,16 @@
 <script setup lang="ts">
 defineProps<{
   apmEnabled: boolean
-  viewMode: 'spans' | 'logs'
+  /** Adds a RUM mode that opens the RUM event search. */
+  rumEnabled?: boolean
+  viewMode: 'spans' | 'logs' | 'rum'
   live: boolean
   shareCopied: boolean
   shareDisabled?: boolean
 }>()
 
 const emit = defineEmits<{
-  setMode: [mode: 'spans' | 'logs']
+  setMode: [mode: 'spans' | 'logs' | 'rum']
   toggleLive: []
   export: []
   share: []
@@ -19,18 +21,19 @@ const emit = defineEmits<{
 <template>
   <div class="explore-toolbar">
     <div class="explore-toolbar-mode">
-      <div v-if="apmEnabled" class="explore-mode-toggle" role="group" aria-label="Signal type">
-        <button type="button" :class="{ active: viewMode === 'spans' }" :aria-pressed="viewMode === 'spans'" @click="emit('setMode', 'spans')">APM</button>
+      <div v-if="apmEnabled || rumEnabled" class="explore-mode-toggle" role="group" aria-label="Signal type">
+        <button v-if="apmEnabled" type="button" :class="{ active: viewMode === 'spans' }" :aria-pressed="viewMode === 'spans'" @click="emit('setMode', 'spans')">APM</button>
         <button type="button" :class="{ active: viewMode === 'logs' }" :aria-pressed="viewMode === 'logs'" @click="emit('setMode', 'logs')">Logs</button>
+        <button v-if="rumEnabled" type="button" :class="{ active: viewMode === 'rum' }" :aria-pressed="viewMode === 'rum'" @click="emit('setMode', 'rum')">RUM</button>
       </div>
       <slot name="view" />
     </div>
     <div class="explore-toolbar-actions">
       <slot name="time" />
-      <button type="button" class="explore-live-button" :class="{ active: live }" :aria-pressed="live" @click="emit('toggleLive')">
+      <button v-if="viewMode !== 'rum'" type="button" class="explore-live-button" :class="{ active: live }" :aria-pressed="live" @click="emit('toggleLive')">
         <span aria-hidden="true"></span> Live
       </button>
-      <button type="button" class="explore-toolbar-button" @click="emit('export')">
+      <button v-if="viewMode !== 'rum'" type="button" class="explore-toolbar-button" @click="emit('export')">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         Export
       </button>
@@ -39,7 +42,7 @@ const emit = defineEmits<{
         <span aria-hidden="true">↗</span>{{ shareCopied ? 'Copied' : 'Share' }}
       </button>
       <slot name="history" />
-      <button type="button" class="explore-shortcuts-button" aria-label="View keyboard shortcuts" @click="emit('showShortcuts')">
+      <button v-if="viewMode !== 'rum'" type="button" class="explore-shortcuts-button" aria-label="View keyboard shortcuts" @click="emit('showShortcuts')">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M8 16h8"/></svg>
       </button>
     </div>

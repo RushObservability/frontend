@@ -311,6 +311,15 @@ function setViewMode(mode: 'spans' | 'logs') {
   search({ skipHistory: true })
 }
 
+function onToolbarMode(mode: 'spans' | 'logs' | 'rum') {
+  if (mode === 'rum') {
+    void router.push({ name: 'explore-rum' })
+    return
+  }
+  setViewMode(mode)
+  if (mode === 'logs') tracesOnly.value = false
+}
+
 function clearAlertScope() {
   if (alertScopeError.value) customRange.value = null
   alertScope.value = null
@@ -4962,10 +4971,11 @@ watch(() => route.query.log_view, (id) => {
       <ExploreSearchToolbar
         :apm-enabled="apmEnabled"
         :view-mode="viewMode"
+        :rum-enabled="features.rum !== false"
         :live="liveMode"
         :share-copied="shareCopied"
         :share-disabled="shareDisabled"
-        @set-mode="mode => { setViewMode(mode); if (mode === 'logs') tracesOnly = false }"
+        @set-mode="onToolbarMode"
         @toggle-live="toggleLive"
         @export="openExport"
         @share="shareLink"

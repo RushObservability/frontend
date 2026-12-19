@@ -24,6 +24,11 @@ const router = createRouter({
       component: () => import('./views/ExploreView.vue'),
     },
     {
+      path: '/explore/rum',
+      name: 'explore-rum',
+      component: () => import('./views/ExploreRumView.vue'),
+    },
+    {
       path: '/trace/:traceId',
       name: 'trace',
       component: () => import('./views/TraceView.vue'),
