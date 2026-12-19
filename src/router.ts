@@ -221,6 +221,13 @@ const router = createRouter({
       props: true,
     },
     {
+      path: '/rum/:appName/settings',
+      name: 'rum-settings',
+      component: () => import('./views/RumSettingsView.vue'),
+      props: true,
+      meta: { requiresAdmin: true },
+    },
+    {
       // Replay links from before the session page.
       path: '/rum/:appName/replay/:sessionId',
       redirect: to => ({ name: 'rum-session', params: to.params, query: to.query }),

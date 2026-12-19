@@ -522,6 +522,8 @@ async function saveGlobalRetention() {
       logs_days: retLogs.value.trim() ? parseInt(retLogs.value, 10) : 0,
       metrics_days: retMetrics.value.trim() ? parseInt(retMetrics.value, 10) : 0,
       apm_days: retApm.value.trim() ? parseInt(retApm.value, 10) : 0,
+      // Edited on the RUM Settings tab; send it back so this save cannot reset it.
+      rum_replay_retention_days: globalRetention.value?.rum_replay_retention_days,
     }
     const r = await api.setGlobalRetention(payload)
     globalRetention.value = r

@@ -1678,7 +1678,7 @@ export function useApi() {
     return await request<GlobalRetention>('/retention/global')
   }
 
-  async function setGlobalRetention(payload: { default_days: number; logs_days: number; metrics_days: number; apm_days: number }): Promise<GlobalRetention> {
+  async function setGlobalRetention(payload: { default_days: number; logs_days: number; metrics_days: number; apm_days: number; rum_replay_retention_days?: number }): Promise<GlobalRetention> {
     return await request<GlobalRetention>('/retention/global', {
       method: 'PUT',
       body: JSON.stringify(payload),
