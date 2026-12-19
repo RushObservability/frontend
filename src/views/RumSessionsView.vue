@@ -46,13 +46,10 @@ const loading = ref(false)
 const failed = ref(false)
 const watched = ref(watchedSessions())
 
-function apply(next: Partial<SessionFilterState>) {
+/** Any change also applies the typed filters, so toggling a checkbox does not drop them. */
+function apply(next: Partial<SessionFilterState> = {}) {
   page.value = 0
-  void router.replace({ query: sessionStateToQuery({ ...state.value, ...next }, route.query) })
-}
-
-function submitFilters() {
-  apply({ values: { ...draft.value } })
+  void router.replace({ query: sessionStateToQuery({ ...state.value, values: { ...draft.value }, ...next }, route.query) })
 }
 
 function togglePreset() {
@@ -109,7 +106,7 @@ function openSession(session: RumSessionSummary) {
         </button>
       </header>
 
-      <form class="rum-toolbar" @submit.prevent="submitFilters">
+      <form class="rum-toolbar" @submit.prevent="apply()">
         <label v-for="field in SESSION_FILTER_FIELDS" :key="field.key" class="rum-field">
           <span>{{ field.label }}</span>
           <input v-model="draft[field.key]" class="rum-input" type="search" :placeholder="field.key === 'page' ? '/checkout' : 'Any'" />
