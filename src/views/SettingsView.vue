@@ -20,6 +20,7 @@ import EmptyState from '../components/EmptyState.vue'
 import DataTable, { type DataTableColumn } from '../components/DataTable.vue'
 import { getAddon } from '../integrations/catalog'
 import { settleWithLimit } from '../lib/settleWithLimit'
+import { parseAllowedOrigins } from '../lib/url'
 import { isAddonEnabled, setAddonEnabled, addonNamespace, saveAddonNamespace, namespaceValid } from '../composables/useIntegrationEnabled'
 import {
   SETTINGS_INTEGRATIONS,
@@ -1053,12 +1054,14 @@ async function confirmDelete() {
 const keys = ref<ApiKey[]>([])
 const showForm = ref(false)
 const keyName = ref('')
-const keyType = ref<'query' | 'ingest'>('ingest')
+const keyType = ref<'query' | 'ingest' | 'rum'>('ingest')
 const keyRole = ref<ApiKeyRole>('viewer')
 const keyAgent = ref(false)
 const keySignals = ref<string[]>(['logs', 'traces', 'metrics'])
 const keyRateLimit = ref(60000)
 const keySourceCidrs = ref('')
+const keyOrigins = ref('')
+const keyOriginsError = ref('')
 const newlyCreated = ref<ApiKeyCreated | null>(null)
 const copied = ref(false)
 
@@ -2715,13 +2718,19 @@ async function loadKeys() {
 
 async function createKey() {
   if (!keyName.value.trim() || (keyType.value === 'ingest' && keySignals.value.length === 0)) return
+  const origins = parseAllowedOrigins(keyOrigins.value)
+  keyOriginsError.value = keyType.value === 'rum' && origins.invalid
+    ? `"${origins.invalid}" is not an origin. Use scheme://host[:port], for example https://shop.example.com.`
+    : ''
+  if (keyOriginsError.value) return
   try {
     const created = await api.createApiKey({
       name: keyName.value.trim(),
       key_type: keyType.value,
       ...(keyType.value === 'query' ? { role: keyRole.value, agent: keyAgent.value } : {}),
-      signals: keyType.value === 'ingest' ? keySignals.value : [],
-      rate_limit_per_minute: keyType.value === 'ingest' ? keyRateLimit.value : 0,
+      ...(keyType.value === 'rum' ? { allowed_origins: origins.origins } : {}),
+      signals: keyType.value === 'ingest' ? keySignals.value : keyType.value === 'rum' ? ['rum'] : [],
+      rate_limit_per_minute: keyType.value === 'query' ? 0 : keyRateLimit.value,
       source_cidrs: keyType.value === 'ingest'
         ? keySourceCidrs.value.split(/[\n,]/).map(value => value.trim()).filter(Boolean)
         : [],
@@ -2734,6 +2743,7 @@ async function createKey() {
     keySignals.value = ['logs', 'traces', 'metrics']
     keyRateLimit.value = 60000
     keySourceCidrs.value = ''
+    keyOrigins.value = ''
     showForm.value = false
     await loadKeys()
   } catch { /* error in api.error */ }
@@ -2870,6 +2880,7 @@ function formatDate(ts: string): string {
             <h2 class="card-title">API Keys</h2>
             <p class="card-desc text-secondary">
               Query keys read telemetry. Ingest keys can only write the selected signals and cannot query data.
+              RUM keys are safe to ship in browser code: they can only send RUM events, replays and read the RUM SDK config.
             </p>
           </div>
           <button class="btn-create" @click="showForm = !showForm">
@@ -2893,9 +2904,26 @@ function formatDate(ts: string): string {
               <select v-model="keyType" class="form-input">
                 <option value="ingest">Ingest only</option>
                 <option value="query">Query only</option>
+                <option value="rum">Browser RUM (write only)</option>
               </select>
             </div>
-            <template v-if="keyType === 'ingest'">
+            <template v-if="keyType === 'rum'">
+              <div class="form-group-inline">
+                <label class="form-label" for="api-key-rum-rate">Requests / minute</label>
+                <input id="api-key-rum-rate" v-model.number="keyRateLimit" type="number" min="1" max="1000000" class="form-input mono" />
+              </div>
+              <div class="form-group-inline key-form-wide">
+                <label class="form-label" for="api-key-origins">Allowed origins <span class="text-muted">(optional)</span></label>
+                <textarea id="api-key-origins" v-model="keyOrigins" class="form-input mono" rows="2" placeholder="https://shop.example.com, https://staging.shop.example.com" :aria-invalid="!!keyOriginsError" aria-describedby="api-key-origins-help"></textarea>
+                <span v-if="keyOriginsError" class="fs-11 status-error" role="alert">{{ keyOriginsError }}</span>
+                <span id="api-key-origins-help" class="text-muted fs-11">When set, requests must come from one of these exact origins (scheme, host and port). Leave empty to accept any origin.</span>
+              </div>
+              <div class="key-form-note key-form-wide">
+                Browser-safe: this key is accepted only by RUM ingest, replay ingest and the RUM SDK config endpoint, and can read nothing.
+                Pass it to the SDK as <code>apiKey</code>; it is sent as a query parameter so beacons work without a CORS preflight.
+              </div>
+            </template>
+            <template v-else-if="keyType === 'ingest'">
               <div class="form-group-inline key-form-wide">
                 <label class="form-label">Allowed signals</label>
                 <div class="key-signal-options">
@@ -2948,7 +2976,7 @@ function formatDate(ts: string): string {
               <button
                 class="btn btn-primary"
                 @click="createKey"
-                :disabled="!keyName.trim() || (keyType === 'ingest' && (keySignals.length === 0 || keyRateLimit < 1))"
+                :disabled="!keyName.trim() || (keyType === 'ingest' && keySignals.length === 0) || (keyType !== 'query' && keyRateLimit < 1)"
               >Create scoped key</button>
             </div>
           </div>
@@ -2995,6 +3023,7 @@ function formatDate(ts: string): string {
             <div class="col-scope">
               <span class="key-type-badge" :class="`key-type-${k.key_type}`">{{ k.key_type }}</span>
               <span v-if="k.key_type === 'ingest'" class="text-muted fs-11">{{ k.signals.join(', ') }} · {{ k.rate_limit_per_minute }}/min</span>
+              <span v-else-if="k.key_type === 'rum'" class="text-muted fs-11">browser · {{ k.allowed_origins?.length ? k.allowed_origins.join(', ') : 'any origin' }} · {{ k.rate_limit_per_minute }}/min</span>
               <template v-else>
                 <span class="key-role-badge" :class="{ 'key-role-write': k.role === 'write' }">{{ k.role === 'write' ? 'write' : 'viewer' }}</span>
                 <span v-if="k.agent" class="key-role-badge key-role-agent" title="Can use the SRE agent and natural-language search">agent</span>
