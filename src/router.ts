@@ -215,6 +215,12 @@ const router = createRouter({
       props: true,
     },
     {
+      path: '/rum/:appName/heatmaps',
+      name: 'rum-heatmaps',
+      component: () => import('./views/RumHeatmapsView.vue'),
+      props: true,
+    },
+    {
       // Replay links from before the session page.
       path: '/rum/:appName/replay/:sessionId',
       redirect: to => ({ name: 'rum-session', params: to.params, query: to.query }),

@@ -322,6 +322,7 @@ textarea.rum-input { width: min(100%, 520px); min-height: 72px; resize: vertical
 /* Heatmaps */
 .rum-heatmap-stage { position: relative; overflow: auto; max-height: 75vh; background: var(--bg-void); }
 .rum-heatmap-stage :deep(iframe) { border: 0; background: #fff; }
+.rum-heatmap-frame { position: relative; overflow: hidden; }
 .rum-heatmap-canvas { position: absolute; top: 0; left: 0; pointer-events: none; }
 .rum-bars { display: grid; gap: 6px; }
 .rum-bar-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) 90px; align-items: center; gap: 10px; font-size: 11px; }
