@@ -26,3 +26,23 @@ export function encodePathSegment(value: string | number): string {
   }
   return encodeURIComponent(segment)
 }
+
+/**
+ * Parse a comma- or newline-separated list of browser origins
+ * (`scheme://host[:port]`). Returns the normalized origins, or the first entry
+ * that is not an origin so the form can point at it.
+ */
+export function parseAllowedOrigins(raw: string): { origins: string[]; invalid: string | null } {
+  const origins: string[] = []
+  for (const entry of raw.split(/[\n,]/).map(value => value.trim()).filter(Boolean)) {
+    let origin = ''
+    try {
+      const url = new URL(entry)
+      // An origin has no path, query or fragment; a single trailing slash is tolerated.
+      if (/^https?:$/.test(url.protocol) && url.pathname === '/' && !url.search && !url.hash && !url.username) origin = url.origin
+    } catch { /* invalid below */ }
+    if (!origin) return { origins: [], invalid: entry }
+    if (!origins.includes(origin)) origins.push(origin)
+  }
+  return { origins, invalid: null }
+}

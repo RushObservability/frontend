@@ -59,7 +59,7 @@ export const NAVIGATION_SUBMENUS: NavigationSubmenu[] = [
 export const NAVIGATION_ITEMS: NavigationItem[] = [
   {
     id: 'explore', label: 'Explore', path: '/', icon: '⌁', group: 'observe',
-    routeNames: ['explore', 'trace', 'logs', 'traces', 'log-views'], mobilePrimary: true,
+    routeNames: ['explore', 'explore-rum', 'trace', 'logs', 'traces', 'log-views'], mobilePrimary: true,
     keywords: ['search', 'traces', 'logs', 'apm'],
   },
   {
@@ -78,7 +78,7 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
   },
   {
     id: 'rum', label: 'RUM', path: '/rum', icon: '◎', group: 'observe',
-    routeNames: ['rum', 'rum-detail'], feature: 'rum', enabledByDefault: true,
+    routeNames: ['rum', 'rum-detail', 'rum-cohorts', 'rum-sessions', 'rum-session', 'rum-errors', 'rum-error', 'rum-analytics', 'rum-heatmaps', 'rum-settings'], feature: 'rum', enabledByDefault: true,
     keywords: ['browser', 'sessions', 'frontend'],
   },
   {

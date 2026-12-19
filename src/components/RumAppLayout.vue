@@ -1,9 +1,24 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useRoute } from 'vue-router'
+import { useAuth } from '../composables/useAuth'
 
 defineProps<{ appName: string }>()
 
 const route = useRoute()
+const { isAdmin } = useAuth()
+
+// `t` is the lookback in minutes on tab pages but a replay offset on the session page.
+const tabQuery = computed(() => route.name === 'rum-session' ? {} : { t: route.query.t })
+const tabs = computed(() => [
+  { name: 'rum-detail', label: 'Overview' },
+  { name: 'rum-sessions', label: 'Sessions', children: ['rum-session'] },
+  { name: 'rum-errors', label: 'Errors', children: ['rum-error'] },
+  { name: 'rum-analytics', label: 'Analytics' },
+  { name: 'rum-heatmaps', label: 'Heatmaps' },
+  { name: 'rum-cohorts', label: 'Returning users' },
+  ...(isAdmin.value ? [{ name: 'rum-settings', label: 'Settings' }] : []),
+])
 </script>
 
 <template>
@@ -24,8 +39,12 @@ const route = useRoute()
       </div>
     </header>
     <nav class="rum-page-nav" aria-label="RUM application">
-      <RouterLink :to="{ name: 'rum-detail', params: { appName }, query: { t: route.query.t } }">Overview</RouterLink>
-      <RouterLink :to="{ name: 'rum-cohorts', params: { appName }, query: { t: route.query.t } }">Returning users</RouterLink>
+      <RouterLink
+        v-for="tab in tabs"
+        :key="tab.name"
+        :to="{ name: tab.name, params: { appName }, query: tabQuery }"
+        :class="{ 'is-current': tab.children?.includes(String(route.name)) }"
+      >{{ tab.label }}</RouterLink>
     </nav>
     <slot />
   </div>

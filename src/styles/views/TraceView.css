@@ -588,3 +588,4 @@
   background: var(--amber-glow);
   color: var(--amber-hover);
 }
+a.btn-investigate { text-decoration: none; }

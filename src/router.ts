@@ -24,6 +24,11 @@ const router = createRouter({
       component: () => import('./views/ExploreView.vue'),
     },
     {
+      path: '/explore/rum',
+      name: 'explore-rum',
+      component: () => import('./views/ExploreRumView.vue'),
+    },
+    {
       path: '/trace/:traceId',
       name: 'trace',
       component: () => import('./views/TraceView.vue'),
@@ -185,9 +190,52 @@ const router = createRouter({
       props: true,
     },
     {
-      // Replay is temporarily disabled; keep old links from opening a blank view.
+      path: '/rum/:appName/sessions',
+      name: 'rum-sessions',
+      component: () => import('./views/RumSessionsView.vue'),
+      props: true,
+    },
+    {
+      path: '/rum/:appName/sessions/:sessionId',
+      name: 'rum-session',
+      component: () => import('./views/RumSessionView.vue'),
+      props: true,
+    },
+    {
+      path: '/rum/:appName/errors',
+      name: 'rum-errors',
+      component: () => import('./views/RumErrorsView.vue'),
+      props: true,
+    },
+    {
+      path: '/rum/:appName/errors/:fingerprint',
+      name: 'rum-error',
+      component: () => import('./views/RumErrorDetailView.vue'),
+      props: true,
+    },
+    {
+      path: '/rum/:appName/analytics',
+      name: 'rum-analytics',
+      component: () => import('./views/RumAnalyticsView.vue'),
+      props: true,
+    },
+    {
+      path: '/rum/:appName/heatmaps',
+      name: 'rum-heatmaps',
+      component: () => import('./views/RumHeatmapsView.vue'),
+      props: true,
+    },
+    {
+      path: '/rum/:appName/settings',
+      name: 'rum-settings',
+      component: () => import('./views/RumSettingsView.vue'),
+      props: true,
+      meta: { requiresAdmin: true },
+    },
+    {
+      // Replay links from before the session page.
       path: '/rum/:appName/replay/:sessionId',
-      redirect: to => `/rum/${encodeURIComponent(String(to.params.appName))}`,
+      redirect: to => ({ name: 'rum-session', params: to.params, query: to.query }),
     },
     {
       path: '/integrations',
