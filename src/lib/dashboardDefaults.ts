@@ -27,3 +27,12 @@ export function dashboardViewDefaults(
       ? refresh : defaults?.refresh_interval_secs ?? 0,
   }
 }
+
+export type DashboardRange = { from: string; to: string }
+
+export function dashboardExactRange(query: { from?: unknown; to?: unknown }): DashboardRange | null {
+  const from = typeof query.from === 'string' ? Date.parse(query.from) : NaN
+  const to = typeof query.to === 'string' ? Date.parse(query.to) : NaN
+  if (!Number.isFinite(to - from) || from < 0 || to <= from || to - from > 525_600 * 60_000) return null
+  return { from: new Date(from).toISOString(), to: new Date(to).toISOString() }
+}

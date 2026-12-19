@@ -62,6 +62,7 @@ const pieStyle = ref<PieStyle>('donut')
 const pieCalculation = ref<PieCalculation>('last')
 const pieSort = ref<PieSort>('descending')
 const pieLegendPosition = ref<'right' | 'bottom'>('right')
+const legendMode = ref<'list' | 'table'>('list')
 const displayMode = ref<'lines' | 'stacked-lines'>('lines')
 const states = ref(timelineStates(undefined))
 const xLabel = ref(''), yLabel = ref(''), xUnit = ref('')
@@ -201,6 +202,7 @@ watch(() => props.widget, (widget) => {
     pieCalculation.value = 'last'
     pieSort.value = 'descending'
     pieLegendPosition.value = 'right'
+    legendMode.value = 'list'
     displayMode.value = 'lines'
     queries.value = [makeQuery({ ref_id: 'A' })]
     activeQueryId.value = 'A'
@@ -222,6 +224,7 @@ watch(() => props.widget, (widget) => {
   pieCalculation.value = widget.display_config?.pie_calculation === 'sum' ? 'sum' : widget.display_config?.pie_calculation === 'mean' ? 'mean' : 'last'
   pieSort.value = widget.display_config?.pie_sort === 'none' ? 'none' : widget.display_config?.pie_sort === 'ascending' ? 'ascending' : 'descending'
   pieLegendPosition.value = widget.display_config?.pie_legend_position === 'bottom' ? 'bottom' : 'right'
+  legendMode.value = widget.display_config?.legend_mode === 'table' ? 'table' : 'list'
   displayMode.value = widget.display_config?.display_mode === 'stacked-lines' ? 'stacked-lines' : 'lines'
   fill.value = typeof widget.display_config?.fill === 'boolean'
     ? widget.display_config.fill
@@ -446,9 +449,12 @@ function save() {
   if (widgetType.value === 'timeseries') {
     displayConfig.fill = fill.value
     displayConfig.display_mode = displayMode.value
+    if (legendMode.value === 'table') displayConfig.legend_mode = 'table'
+    else delete displayConfig.legend_mode
   } else {
     delete displayConfig.fill
     delete displayConfig.display_mode
+    delete displayConfig.legend_mode
   }
   if (widgetType.value === 'histogram') displayConfig.histogram_bucket_count = Math.max(2, Math.min(50, Math.round(histogramBucketCount.value) || 20))
   else delete displayConfig.histogram_bucket_count
@@ -519,7 +525,7 @@ function save() {
                 <StateTimelineWidget v-else-if="widgetType === 'state-timeline' && previewData.time_domain" :series="previewData.series || []" :time-domain="previewData.time_domain" :step-secs="previewData.step_secs" :states="states" />
                 <ScatterWidget v-else-if="widgetType === 'scatter'" :points="previewData.scatter_points || []" :x-label="xLabel || activeQuery.x_field || 'X'" :y-label="yLabel || activeQuery.y_field || 'Y'" :x-unit="xUnit" :y-unit="unit" :source="previewData.source" :truncated="previewData.truncated" :time-domain="previewData.time_domain" />
                 <TableWidget v-else-if="widgetType === 'table'" :rows="(previewData.rows || []) as Record<string, unknown>[]" />
-                <TimeseriesWidget v-else-if="widgetType === 'timeseries'" :buckets="previewData.buckets || []" :series="previewData.series" :unit="unit" :display-mode="displayMode" :fill="fill" :truncated="previewData.truncated" />
+                <TimeseriesWidget v-else-if="widgetType === 'timeseries'" :buckets="previewData.buckets || []" :series="previewData.series" :unit="unit" :legend-mode="legendMode" :display-mode="displayMode" :time-domain="previewData.time_domain" :fill="fill" :truncated="previewData.truncated" />
                 <HeatmapWidget v-else-if="widgetType === 'heatmap'" :series="previewData.series || []" :time-domain="previewData.time_domain" :unit="unit" :truncated="previewData.truncated" />
                 <HistogramWidget v-else-if="widgetType === 'histogram'" :bins="previewHistogram.bins.map(bin => ({ ...bin, key: `${bin.key}${unit ? ` ${unit}` : ''}` }))" :min-label="`${previewHistogram.minLabel}${unit ? ` ${unit}` : ''}`" :max-label="`${previewHistogram.maxLabel}${unit ? ` ${unit}` : ''}`" :axis-unit="unit" color="var(--blue, #3b82f6)" unit="samples" />
               </template>
@@ -783,6 +789,14 @@ function save() {
                 <option value="stacked-lines">Stacked lines</option>
               </select>
               <small class="we-field-help">Stacks matching timestamps; series with smaller averages sit underneath.</small>
+            </div>
+            <div v-if="widgetType === 'timeseries'" class="we-field">
+              <label class="we-label" for="we-legend-mode">Legend</label>
+              <select id="we-legend-mode" class="we-input" v-model="legendMode">
+                <option value="list">Compact list</option>
+                <option value="table">Statistics table</option>
+              </select>
+              <small class="we-field-help">Click a series to isolate it. Ctrl/⌘-click to compare several.</small>
             </div>
             <label v-if="widgetType === 'timeseries'" class="we-fill-option">
               <input v-model="fill" type="checkbox" />

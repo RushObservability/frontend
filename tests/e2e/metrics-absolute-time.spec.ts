@@ -14,7 +14,6 @@ async function stub(page: Page) {
     let body: unknown = { services: [], views: [] }
     if (path === '/api/v1/auth/me') body = { user: { id: 'tester', username: 'tester', role: 'admin' } }
     if (path === '/api/v1/tenants') body = { tenants: [{ id: 'default', name: 'default', enabled: true }] }
-    if (path === '/api/v1/dashboards/relative') body = { id: 'relative', name: 'Relative dashboard', variables: [], widgets: [], visibility: 'tenant' }
     if (path.startsWith('/prom/')) body = { status: 'success', data: [] }
     if (path === '/prom/api/v1/label/__name__/values') body = { status: 'success', data: ['cpu'] }
     if (path.endsWith('/query_range') || path === '/prom/api/v1/query') {
@@ -93,7 +92,7 @@ test('metric browse cards refetch their sparklines for a changed absolute window
 
 test('relative-only pages offer presets without an unsupported custom-date control', async ({ page }) => {
   await stub(page)
-  await page.goto('/dashboards/relative')
+  await page.goto('/services')
   await page.locator('.tp-trigger').click()
   await expect(page.locator('input[type=datetime-local]')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Last 6h', exact: true })).toBeVisible()

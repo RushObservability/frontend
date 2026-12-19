@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import PanelCard from '../PanelCard.vue'
 import TimeseriesWidget from '../widgets/TimeseriesWidget.vue'
+import type { TimeDomain } from '../../types'
 import type { TimeSeriesPanelProps } from './types'
+
+defineEmits<{ rangeSelect: [range: TimeDomain] }>()
 
 const props = withDefaults(defineProps<TimeSeriesPanelProps>(), {
   buckets: () => [],
@@ -51,6 +54,9 @@ const hasData = () => Boolean(
       v-else
       :buckets="buckets"
       :series="series"
+      :zoomable="zoomable"
+      @range-select="$emit('rangeSelect', $event)"
+      :legend-mode="legendMode"
       :display-mode="displayMode"
       :fill="fill"
       :bucket-seconds="bucketSeconds"

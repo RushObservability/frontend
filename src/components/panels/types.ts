@@ -31,6 +31,8 @@ export interface TimeSeriesPanelSeries {
 }
 
 export interface TimeSeriesPanelProps extends PanelFrameProps {
+  zoomable?: boolean
+  legendMode?: 'list' | 'table'
   displayMode?: 'lines' | 'stacked-lines' | 'stacked-bars'
   /** Shade the area between each line and the zero baseline. */
   fill?: boolean | null
@@ -59,7 +61,7 @@ export interface HeatmapPanelProps extends PanelFrameProps {
 }
 
 export interface StatPanelProps extends PanelFrameProps {
-  value: number
+  value?: number
   label?: string
   unit?: string
   tone?: PanelTone

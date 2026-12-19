@@ -1,9 +1,12 @@
-.heatmap-widget { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 8px; padding: 12px 16px 10px; font-size: var(--panel-chart-axis-size); color: var(--text-secondary); }
+.heatmap-widget { position: relative; display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 8px; padding: 8px 4px; font-size: var(--panel-chart-axis-size); color: var(--text-secondary); }
 .heatmap-scroll { display: flex; min-height: 32px; flex: 1; flex-direction: column; justify-content: center; gap: 3px; overflow-y: auto; }
 .heatmap-row { display: grid; min-height: 15px; grid-template-columns: minmax(60px, 108px) minmax(0, 1fr); align-items: center; gap: 8px; }
 .heatmap-name { overflow: hidden; color: var(--text-secondary); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .heatmap-row--active .heatmap-name { color: var(--text-primary); }
 .heatmap-cells { display: grid; height: clamp(12px, 2.4vh, 22px); grid-template-columns: repeat(var(--heatmap-columns), minmax(0, 1fr)); gap: 2px; }
+.heatmap-row:only-child { grid-template-columns: 1fr; gap: 10px; }
+.heatmap-row:only-child .heatmap-cells { height: clamp(38px, 10vh, 96px); }
+.heatmap-row:only-child .heatmap-name { font-size: 12px; }
 .heatmap-cell { min-width: 0; border-radius: 2px; cursor: crosshair; transition: transform 120ms cubic-bezier(.25,1,.5,1), box-shadow 120ms cubic-bezier(.25,1,.5,1); }
 .heatmap-cell--active, .heatmap-cell:focus-visible { position: relative; z-index: 1; outline: 2px solid var(--blue, #3b82f6); outline-offset: 1px; transform: translateY(-1px) scale(1.08); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue, #3b82f6) 20%, transparent); }
 .heatmap-cell--missing { background: var(--bg-hover) !important; opacity: .5; }
@@ -25,3 +28,5 @@
 .heatmap-overflow { align-self: flex-end; color: var(--text-muted); }
 @container (max-width: 420px) { .heatmap-row { grid-template-columns: 60px minmax(0, 1fr); gap: 5px; } .heatmap-axis { margin-left: 65px; } .heatmap-axis span:nth-child(2) { display: none; } .heatmap-widget { padding-inline: 10px; } }
 @media (prefers-reduced-motion: reduce) { .heatmap-cell, .heatmap-tip-enter-active, .heatmap-tip-leave-active { transition: none; } }
+
+.heatmap-widget:has(.heatmap-row:only-child) .heatmap-axis { margin-left: 0; padding-left: 0; }

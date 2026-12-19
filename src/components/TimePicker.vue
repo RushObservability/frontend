@@ -9,6 +9,7 @@ interface Preset {
 const props = withDefaults(defineProps<{
   modelValue: number
   presets?: Preset[]
+  includeSeconds?: boolean
   /** Pass null to enable custom selection; omit on pages with relative ranges only. */
   customRange?: { from: string; to: string } | null
 }>(), {
@@ -58,7 +59,8 @@ const activeLabel = computed(() => {
       const dd = String(d.getDate()).padStart(2, '0')
       const hh = String(d.getHours()).padStart(2, '0')
       const mi = String(d.getMinutes()).padStart(2, '0')
-      return `${mm}/${dd} ${hh}:${mi}`
+      const ss = String(d.getSeconds()).padStart(2, '0')
+      return `${mm}/${dd} ${hh}:${mi}${props.includeSeconds && ss !== '00' ? ':' + ss : ''}`
     }
     return `${fmt(props.customRange.from)} — ${fmt(props.customRange.to)}`
   }
@@ -101,7 +103,8 @@ function toLocalISO(d: Date): string {
   const dd = String(d.getDate()).padStart(2, '0')
   const hh = String(d.getHours()).padStart(2, '0')
   const mi = String(d.getMinutes()).padStart(2, '0')
-  return `${y}-${m}-${dd}T${hh}:${mi}`
+  const seconds = props.includeSeconds && props.customRange ? `:${String(d.getSeconds()).padStart(2, '0')}` : ''
+  return `${y}-${m}-${dd}T${hh}:${mi}${seconds}`
 }
 
 async function toggle() {
@@ -150,11 +153,11 @@ onUnmounted(() => document.removeEventListener('mousedown', onClickOutside))
           <div class="tp-section-label">Custom range</div>
           <div class="tp-field">
             <label class="tp-field-label">From</label>
-            <input v-model="customFrom" type="datetime-local" class="tp-input mono" />
+            <input v-model="customFrom" type="datetime-local" :step="includeSeconds ? 1 : 60" class="tp-input mono" />
           </div>
           <div class="tp-field">
             <label class="tp-field-label">To</label>
-            <input v-model="customTo" type="datetime-local" class="tp-input mono" />
+            <input v-model="customTo" type="datetime-local" :step="includeSeconds ? 1 : 60" class="tp-input mono" />
           </div>
           <button class="tp-apply" @click="applyCustomRange">Apply range</button>
         </div>

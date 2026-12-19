@@ -101,3 +101,22 @@
   .widget-btn { padding-inline: 3px; }
   .drag-handle { padding-inline: 3px; }
 }
+
+.panel-view {
+  margin: auto;
+  width: 96vw;
+  height: 92dvh;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-lg);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  overscroll-behavior: contain;
+}
+.panel-view::backdrop { background: rgb(12 18 30 / .56); }
+.panel-view :deep(.panel-title) { font-size: 16px; }
+.panel-view :deep(.panel-header) { min-height: 50px; }
+.widget-expand-btn, .widget-notebook-btn { min-width: 28px; min-height: 28px; justify-content: center; }
+.widget-btn:focus-visible { outline: 2px solid var(--focus-ring); }

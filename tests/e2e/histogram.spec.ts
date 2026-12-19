@@ -77,6 +77,13 @@ test('histogram uses unscaled chart typography and responsive numeric bucket tic
     }
     return { histogram: style('.histogram-axis--bottom'), timeseries: style('.ts-axis-label--bottom') }
   })
+  const plot = page.locator('.histogram-plot')
+  await plot.press('Home')
+  await expect(plot.getByRole('status')).toContainText('1.04')
+  await plot.press('End')
+  await expect(plot.getByRole('status')).toContainText('1.26')
+  await plot.press('Escape')
+  await expect(plot.getByRole('status')).toHaveCount(0)
   const initial = await fonts()
   expect(initial.histogram).toEqual(initial.timeseries)
   await expect(page.locator('.histogram-svg text')).toHaveCount(0)

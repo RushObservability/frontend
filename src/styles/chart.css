@@ -1,15 +1,4 @@
-/* ──────────────────────────────────────────────────────────────────────────
-   Shared chart styling — one cohesive look across dashboard widgets, SLO
-   charts, metric/PromQL charts and previews.
-
-   Principles (refined observability charts, à la Grafana/Vercel/Tremor):
-   - thin, CRISP strokes that never bloat when the SVG scales
-     (vector-effect: non-scaling-stroke is the key fix for the old "bulky" look)
-   - smooth monotone curves (see lib/chart.ts) instead of jagged segments
-   - flat, low-opacity area fills using the series color
-   - quiet, horizontal-only grid; small mono axis labels
-   - a single tasteful draw-in on mount
-   ────────────────────────────────────────────────────────────────────────── */
+/* Shared chart strokes stay the same width across responsive and zoomed plots. */
 
 .ch-svg {
   display: block;
@@ -47,7 +36,7 @@
   stroke: var(--border-subtle);
   stroke-width: 1;
   vector-effect: non-scaling-stroke;
-  opacity: 0.45;
+  opacity: 0.58;
 }
 .ch-grid--baseline { opacity: 0.8; }
 
@@ -79,10 +68,9 @@
   vector-effect: non-scaling-stroke;
 }
 .ch-dot {
-  stroke: var(--bg-void);
+  stroke: var(--bg-surface);
   stroke-width: 2;
   vector-effect: non-scaling-stroke;
-  filter: drop-shadow(0 0 4px currentColor);
 }
 
 /* (No entrance animation — Grafana renders charts instantly.) */

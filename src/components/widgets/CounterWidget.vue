@@ -20,7 +20,7 @@ function formatCount(n: number, precision?: number): string {
 
 <template>
   <output class="counter-widget" :class="`counter-widget--${tone || 'default'}`" :aria-label="`${label || 'Current value'}: ${formatCount(value, precision)}${unit || ''}`">
-    <div class="counter-value mono">
+    <div class="counter-value" :title="`${value.toLocaleString(undefined, { maximumSignificantDigits: 15 })} ${unit || ''}`.trim()">
       {{ formatCount(value, precision) }}<small v-if="unit" class="counter-unit">{{ unit }}</small>
     </div>
     <div v-if="label" class="counter-label">{{ label }}</div>

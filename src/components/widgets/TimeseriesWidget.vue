@@ -4,17 +4,20 @@ let chartIdSeq = 0
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { CountBucket, DeployMarker, TimeDomain } from '../../types'
 import type { TimeSeriesPanelSeries } from '../panels/types'
 import { straightLinePath, straightAreaPath, straightBandPath, fmtAxis, resolveTimeDomain, MAX_CHART_SERIES, TOP_GROUPS_NOTE, type Pt } from '../../lib/chart'
 import { useChartHover } from '../../composables/useChartHover'
+import SeriesLegend from './SeriesLegend.vue'
+import { formatSample, timeDivisions, toggleSeries, valueScale } from '../../lib/chartPresentation'
 import EmptyState from '../EmptyState.vue'
 import { stackTimeSeries } from '../../lib/stackedTimeBars'
 import { stackTimeLines } from '../../lib/stackedTimeLines'
 import { parseUtcTimestamp } from '../../lib/utcTimestamp'
 
 const props = withDefaults(defineProps<{
+  legendMode?: 'list' | 'table'
   displayMode?: 'lines' | 'stacked-lines' | 'stacked-bars'
   /** Defaults to the existing single-series area treatment when omitted. */
   fill?: boolean | null
@@ -54,7 +57,26 @@ const SERIES_COLORS = [
 const seriesMode = computed(() => props.series !== undefined)
 // A high-cardinality PromQL query can return thousands of series; drawing each
 // one as paths, a legend entry and a hover row freezes the page.
-const chartSeries = computed(() => props.series?.slice(0, MAX_CHART_SERIES))
+const allSeries = computed(() => props.series?.slice(0, MAX_CHART_SERIES))
+const selected = ref<number[]>([])
+const highlighted = ref<number | null>(null)
+function resetSeries() {
+  selected.value = []
+  highlighted.value = null
+}
+watch(() => JSON.stringify(allSeries.value?.map(s => s.name)), resetSeries)
+function selectSeries(index: number, multi: boolean) {
+  selected.value = toggleSeries(selected.value, index, allSeries.value?.length ?? 0, multi)
+  highlighted.value = null
+}
+function visible(i: number) { return !selected.value.length || selected.value.includes(i) }
+function emphasis(i: number) {
+  const focus = highlighted.value
+  return focus == null || !visible(focus) || i === focus ? 1 : .18
+}
+// Keep original indexes for colors, drilldowns and stacked layers.
+const chartSeries = computed(() => !selected.value.length ? allSeries.value
+  : allSeries.value?.map((s, i) => visible(i) ? s : { ...s, points: [] }))
 const seriesCapNote = computed(() => (props.series?.length ?? 0) > MAX_CHART_SERIES
   ? `Showing the first ${MAX_CHART_SERIES} of ${props.series!.length.toLocaleString()} series. Narrow the query to see the rest.`
   : props.truncated ? TOP_GROUPS_NOTE : '')
@@ -73,33 +95,50 @@ function withUnit(formatted: string): string {
   return u === '%' ? `${formatted}%` : `${formatted} ${u}`
 }
 function fmtAxisU(n: number): string {
-  return withUnit(fmtAxis(n))
+  if (unitSuffix.value === 'ms' && Math.abs(n) < 100_000) return withUnit(formatSample.format(n))
+  return withUnit(Math.abs(n) < 1000 ? formatSample.format(n) : fmtAxis(n))
 }
 
 const plotElement = ref<HTMLElement | null>(null)
 const svgWidth = ref(600)
-const svgHeight = 140
+const measuredHeight = ref(0)
+const svgHeight = computed(() => measuredHeight.value || 140)
 const padTop = 12
-const padBottom = 20
-const padLeft = 60
-const padRight = 58
-
-const plotWidth = computed(() => svgWidth.value - padLeft - padRight)
-const plotHeight = svgHeight - padTop - padBottom
+const plotHeight = computed(() => Math.max(1, svgHeight.value - padTop - 20))
+function labelSpace(ticks: { label: string }[]) {
+  return Math.min(svgWidth.value * .32, Math.max(30, ...ticks.map(t => t.label.length * 6.8 + 10)))
+}
+const padLeft = computed(() => measuredHeight.value ? labelSpace(visibleYTicks.value) : 60)
+const padRight = computed(() => {
+  if (!measuredHeight.value) return 58
+  return seriesMode.value && seriesBounds.value.hasRight ? labelSpace(seriesRightYTicks.value) : 14
+})
+const plotWidth = computed(() => svgWidth.value - padLeft.value - padRight.value)
 
 let resizeObserver: ResizeObserver | undefined
 onMounted(() => {
   if (!plotElement.value) return
   resizeObserver = new ResizeObserver(([entry]) => {
-    if (entry && entry.contentRect.width > 0) svgWidth.value = Math.max(140, entry.contentRect.width)
+    if (!entry || entry.contentRect.width <= 0) return
+    svgWidth.value = Math.max(140, entry.contentRect.width)
+    measuredHeight.value = Math.max(1, Math.floor(entry.contentRect.height))
   })
   resizeObserver.observe(plotElement.value)
 })
 onBeforeUnmount(() => resizeObserver?.disconnect())
 
-const maxCount = computed(() =>
-  props.buckets.reduce((max, b) => Math.max(max, b.count), 1)
-)
+const countScale = computed(() => {
+  const peak = props.buckets.reduce((max, b) => Math.max(max, b.count), 1)
+  return valueScale(0, (props.thresholds || []).reduce((max, t) => Math.max(max, t.value), peak), plotHeight.value, true)
+})
+const maxCount = computed(() => countScale.value.max)
+type Scale = ReturnType<typeof valueScale>
+function yFor(value: number, scale: Scale) {
+  return padTop + (scale.max - value) / (scale.max - scale.min) * plotHeight.value
+}
+function ticksFor(scale: Scale) {
+  return scale.ticks.map(value => ({ value, y: yFor(value, scale), label: fmtAxisU(value) }))
+}
 
 const bucketSamples = computed(() => props.buckets.flatMap((bucket) => {
   const time = parseUtcTimestamp(bucket.bucket) / 1000
@@ -119,23 +158,15 @@ const seriesPoints = computed<Pt[]>(() => {
   const { from, to } = bucketBounds.value
   const span = to - from
   return bucketSamples.value.map(([time, count]) => [
-    padLeft + ((time - from) / span) * plotWidth.value,
-    padTop + plotHeight - (count / maxCount.value) * plotHeight,
+    padLeft.value + ((time - from) / span) * plotWidth.value,
+    padTop + plotHeight.value - (count / maxCount.value) * plotHeight.value,
   ] as Pt)
 })
 
 const linePath = computed(() => straightLinePath(seriesPoints.value))
-const areaPath = computed(() => straightAreaPath(seriesPoints.value, padTop + plotHeight))
+const areaPath = computed(() => straightAreaPath(seriesPoints.value, padTop + plotHeight.value))
 
-const yTicks = computed(() => {
-  const max = maxCount.value
-  const ticks = [0, Math.round(max / 2), max]
-  return ticks.map(v => ({
-    value: v,
-    y: padTop + plotHeight - (v / max) * plotHeight,
-    label: fmtAxisU(v),
-  }))
-})
+const yTicks = computed(() => ticksFor(countScale.value))
 
 const xLabels = computed(() => {
   const { from, to } = bucketBounds.value
@@ -157,11 +188,18 @@ const barInterval = computed(() => {
 })
 const seriesBounds = computed(() => {
   let minT = Infinity, maxT = -Infinity, maxLeft = 0, maxRight = 0
-  for (const s of chartSeries.value || []) {
+  let minLeft = 0, minRight = 0
+  for (const [i, s] of (allSeries.value || []).entries()) {
+    const included = visible(i)
     for (const [t, v] of s.points) {
       if (!Number.isFinite(t) || !Number.isFinite(v)) continue
       if (t < minT) minT = t
       if (t > maxT) maxT = t
+      if (!included) continue
+      if (!stackedMode.value && !stackedLinesMode.value) {
+        if (s.axis === 'right') minRight = Math.min(minRight, v)
+        else minLeft = Math.min(minLeft, v)
+      }
       if (s.axis === 'right') maxRight = Math.max(maxRight, v)
       else maxLeft = Math.max(maxLeft, v)
     }
@@ -186,13 +224,16 @@ const seriesBounds = computed(() => {
     }
   }
   // Extend the range so threshold lines stay on-chart even above the data peak.
-  for (const th of props.thresholds || []) if (th.value > maxLeft) maxLeft = th.value
+  for (const th of props.thresholds || []) {
+    maxLeft = Math.max(maxLeft, th.value)
+    if (!stackedMode.value && !stackedLinesMode.value) minLeft = Math.min(minLeft, th.value)
+  }
   const domain = resolveTimeDomain(minT, maxT, props.timeDomain)
   return {
     minT: domain.from,
     maxT: domain.to,
-    maxLeft: maxLeft || 1,
-    maxRight: maxRight || 1,
+    left: valueScale(minLeft, maxLeft, plotHeight.value),
+    right: valueScale(minRight, maxRight, plotHeight.value),
     hasRight: (chartSeries.value || []).some(series => series.axis === 'right'),
   }
 })
@@ -202,16 +243,16 @@ const forecastRegion = computed(() => {
   const start = props.forecastFrom
   const { minT, maxT } = seriesBounds.value
   if (start == null || start < minT || start >= maxT || maxT <= minT) return null
-  const x = padLeft + (start - minT) / (maxT - minT) * plotWidth.value
-  return { x, width: padLeft + plotWidth.value - x }
+  const x = padLeft.value + (start - minT) / (maxT - minT) * plotWidth.value
+  return { x, width: padLeft.value + plotWidth.value - x }
 })
 
 const thresholdLines = computed(() => {
   const ths = props.thresholds || []
   if (!ths.length) return []
-  const maxV = seriesMode.value ? seriesBounds.value.maxLeft : maxCount.value
+  const scale = seriesMode.value ? seriesBounds.value.left : countScale.value
   return ths.map(th => ({
-    y: padTop + plotHeight - (th.value / maxV) * plotHeight,
+    y: yFor(th.value, scale),
     color: th.color,
     label: th.label,
   }))
@@ -219,20 +260,20 @@ const thresholdLines = computed(() => {
 
 const seriesPaths = computed(() => {
   if (!seriesMode.value) return []
-  const { minT, maxT, maxLeft, maxRight } = seriesBounds.value
+  const { minT, maxT, left, right } = seriesBounds.value
   const span = maxT - minT || 1
   if (stackedLinesMode.value) {
     return stackedLineLayers.value.flatMap(layer => {
       const series = chartSeries.value![layer.seriesIndex]!
-      const axisMax = layer.axis === 'right' ? maxRight : maxLeft
+      const scale = layer.axis === 'right' ? right : left
       return layer.segments.map(segment => {
         const top: Pt[] = segment.map(point => [
-          padLeft + ((point.time - minT) / span) * plotWidth.value,
-          padTop + plotHeight - (point.top / axisMax) * plotHeight,
+          padLeft.value + ((point.time - minT) / span) * plotWidth.value,
+          yFor(point.top, scale),
         ])
         const bottom: Pt[] = segment.map(point => [
-          padLeft + ((point.time - minT) / span) * plotWidth.value,
-          padTop + plotHeight - (point.bottom / axisMax) * plotHeight,
+          padLeft.value + ((point.time - minT) / span) * plotWidth.value,
+          yFor(point.bottom, scale),
         ])
         return {
           d: straightLinePath(top),
@@ -250,7 +291,7 @@ const seriesPaths = computed(() => {
   }
   return (chartSeries.value || []).flatMap((s, i) => {
     if (stackedMode.value && !s.barOverlay) return []
-    const axisMax = s.axis === 'right' ? maxRight : maxLeft
+    const scale = s.axis === 'right' ? right : left
     const segments: Pt[][] = []
     let segment: Pt[] | undefined
     let previousTime = -Infinity
@@ -264,14 +305,14 @@ const seriesPaths = computed(() => {
         segments.push(segment)
       }
       segment.push([
-        padLeft + ((time - minT) / span) * plotWidth.value,
-        padTop + plotHeight - (value / axisMax) * plotHeight,
+        padLeft.value + ((time - minT) / span) * plotWidth.value,
+        yFor(value, scale),
       ])
       previousTime = time
     }
     return segments.map(points => ({
       d: straightLinePath(points),
-      area: straightAreaPath(points, padTop + plotHeight),
+      area: straightAreaPath(points, yFor(0, scale)),
       point: points.length === 1 ? points[0] : undefined,
       color: s.color || SERIES_COLORS[i % SERIES_COLORS.length]!,
       name: s.name,
@@ -284,7 +325,7 @@ const seriesPaths = computed(() => {
 })
 
 const stackedBars = computed(() => {
-  const { minT, maxT, maxLeft, maxRight } = seriesBounds.value
+  const { minT, maxT, left, right } = seriesBounds.value
   const span = maxT - minT || 1
   return stacks.value.flatMap(bar => {
     const start = Math.max(minT, bar.time)
@@ -292,38 +333,23 @@ const stackedBars = computed(() => {
     if (end <= start || bar.value === 0) return []
     const width = (end - start) / span * plotWidth.value
     const gap = Math.min(1.5, width * .15)
-    const max = bar.axis === 'right' ? maxRight : maxLeft
+    const max = bar.axis === 'right' ? right.max : left.max
     const series = chartSeries.value![bar.seriesIndex]!
     return [{
       ...bar,
-      x: padLeft + (start - minT) / span * plotWidth.value + gap / 2,
-      y: padTop + plotHeight - bar.top / max * plotHeight,
+      x: padLeft.value + (start - minT) / span * plotWidth.value + gap / 2,
+      y: padTop + plotHeight.value - bar.top / max * plotHeight.value,
       width: width - gap,
-      height: bar.value / max * plotHeight,
+      height: bar.value / max * plotHeight.value,
       color: series.color || SERIES_COLORS[bar.seriesIndex % SERIES_COLORS.length]!,
       name: series.name,
     }]
   })
 })
 
-const seriesYTicks = computed(() => {
-  const max = seriesBounds.value.maxLeft
-  return [0, max / 2, max].map(v => ({
-    value: v,
-    y: padTop + plotHeight - (v / max) * plotHeight,
-    label: fmtAxisU(v),
-  }))
-})
-
-const seriesRightYTicks = computed(() => {
-  if (!seriesBounds.value.hasRight) return []
-  const max = seriesBounds.value.maxRight
-  return [0, max / 2, max].map(v => ({
-    value: v,
-    y: padTop + plotHeight - (v / max) * plotHeight,
-    label: withUnit(fmtAxis(v)),
-  }))
-})
+const seriesYTicks = computed(() => ticksFor(seriesBounds.value.left))
+const seriesRightYTicks = computed(() => seriesMode.value && seriesBounds.value.hasRight
+  ? ticksFor(seriesBounds.value.right) : [])
 
 const seriesXLabels = computed(() => {
   const { minT, maxT } = seriesBounds.value
@@ -331,18 +357,17 @@ const seriesXLabels = computed(() => {
 })
 
 function timeAxisLabels(from: number, to: number) {
-  if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return []
-  const span = to - from
-  const intervals = plotWidth.value >= 560 ? 4 : plotWidth.value >= 200 ? 2 : 1
-  return Array.from({ length: intervals + 1 }, (_, index) => ({
-    x: padLeft + (index / intervals) * plotWidth.value,
-    label: formatTimeTick(from + (index / intervals) * span, span, span / intervals < 60),
-  }))
+  return timeDivisions(from, to, plotWidth.value).map(({ t, seconds, dayOnly }) => {
+    const label = formatTimeTick(t, to - from, seconds, dayOnly)
+    const x = padLeft.value + (t - from) / (to - from) * plotWidth.value
+    const half = label.length * 3.4
+    return { x, label, labelX: Math.max(half, Math.min(x, svgWidth.value - half)) }
+  })
 }
 
-function formatTimeTick(epochSeconds: number, spanSeconds: number, includeSeconds: boolean): string {
+function formatTimeTick(epochSeconds: number, spanSeconds: number, includeSeconds: boolean, dayOnly: boolean): string {
   const date = new Date(epochSeconds * 1000)
-  if (spanSeconds >= 2 * 86_400) {
+  if (dayOnly) {
     return date.toLocaleDateString([], { month: 'short', day: 'numeric' })
   }
   if (spanSeconds >= 86_400) {
@@ -376,7 +401,7 @@ const deployLines = computed(() => {
       const ratio = (t - firstTime) / range
       if (ratio < 0 || ratio > 1) return null
       return {
-        x: padLeft + ratio * plotWidth.value,
+        x: padLeft.value + ratio * plotWidth.value,
         label: d.version || d.service_name,
       }
     })
@@ -391,15 +416,22 @@ const hover = useChartHover()
 // (the crosshair still draws on every chart at the shared time).
 const chartId = `ts-${++chartIdSeq}`
 
-interface HSeries { name: string; color: string; pts: [number, number][]; legendValue?: number }
+interface HSeries {
+  name: string
+  color: string
+  pts: [number, number][]
+  legendValue?: number
+  dashed?: boolean
+}
 // Unified [time, value] model so hover works the same in both render modes.
 const hoverModel = computed<{ minT: number; maxT: number; series: HSeries[] }>(() => {
   if (seriesMode.value) {
-    const series: HSeries[] = (chartSeries.value || []).map((s, i) => ({
+    const series: HSeries[] = (allSeries.value || []).map((s, i) => ({
       name: s.name,
       color: s.color || SERIES_COLORS[i % SERIES_COLORS.length]!,
       pts: s.points,
       legendValue: s.legendValue,
+      dashed: s.lineStyle === 'dashed',
     }))
     const { minT, maxT } = seriesBounds.value
     return { minT, maxT, series }
@@ -421,24 +453,11 @@ const hoverModel = computed<{ minT: number; maxT: number; series: HSeries[] }>((
   }
 })
 
-// ── Always-on compact legend (single- and multi-series) ──
-// Each entry: ● name  lastValue<unit>, using the same colors as the lines.
-const legendItems = computed(() => {
-  return hoverModel.value.series.map((s) => {
-    const last = s.legendValue ?? (s.pts.length ? s.pts[s.pts.length - 1]![1] : null)
-    return {
-      name: s.name,
-      color: s.color,
-      last: last == null ? '' : fmtAxisU(last),
-    }
-  })
-})
-
 // Plot box as fractions of the full SVG (the SVG fills .ts-plot 1:1).
-const plotLeftFrac = computed(() => padLeft / svgWidth.value)
+const plotLeftFrac = computed(() => padLeft.value / svgWidth.value)
 const plotSpanFrac = computed(() => plotWidth.value / svgWidth.value)
-const plotTopPct = (padTop / svgHeight) * 100
-const plotHeightPct = (plotHeight / svgHeight) * 100
+const plotTopPct = computed(() => padTop / svgHeight.value * 100)
+const plotHeightPct = computed(() => plotHeight.value / svgHeight.value * 100)
 
 // Where the shared hover time falls within this chart's domain (0..1), or null
 // when out of range / no hover — so charts that don't cover that time hide it.
@@ -460,7 +479,7 @@ const samples = computed(() => hoverModel.value.series.map(series =>
 ))
 const sampleTimes = computed(() => {
   const { minT, maxT } = hoverModel.value
-  return [...new Set(samples.value.flatMap(series => [...series.keys()]))]
+  return [...new Set(samples.value.flatMap((series, index) => visible(index) ? [...series.keys()] : []))]
     .filter(time => time >= minT && time <= maxT)
     .sort((a, b) => a - b)
 })
@@ -477,15 +496,21 @@ const readout = computed(() => {
   return { label, values: samples.value.map(series => series.get(time)) }
 })
 
+const readoutX = computed(() => {
+  if (!readout.value || crosshairLeftPct.value == null) return null
+  const half = readout.value.label.length * 3.4 + 7
+  return Math.max(half, Math.min(crosshairLeftPct.value * svgWidth.value / 100, svgWidth.value - half))
+})
+
 const markers = computed(() => {
   if (!readout.value || stackedMode.value || stackedLinesMode.value) return []
-  const { maxLeft, maxRight } = seriesBounds.value
+  const { left, right } = seriesBounds.value
   return readout.value.values.flatMap((value, i) => {
-    if (value == null) return []
-    const max = !seriesMode.value ? maxCount.value : chartSeries.value?.[i]?.axis === 'right' ? maxRight : maxLeft
+    if (value == null || !visible(i)) return []
+    const scale = !seriesMode.value ? countScale.value : chartSeries.value?.[i]?.axis === 'right' ? right : left
     return [{
       color: hoverModel.value.series[i]!.color,
-      top: (padTop + plotHeight * (1 - value / max)) / svgHeight * 100,
+      top: yFor(value, scale) / svgHeight.value * 100,
     }]
   })
 })
@@ -588,14 +613,16 @@ function cancelZoom(event: PointerEvent) {
 </script>
 
 <template>
-  <div class="ts-widget" @pointerleave="onLeave">
+  <div class="ts-widget">
     <div
       ref="plotElement"
       class="ts-plot"
       :tabindex="hasSamples ? 0 : undefined"
       :role="hasSamples ? 'group' : undefined"
       :aria-label="hasSamples ? 'Chart. Use arrow keys to inspect samples.' : undefined"
+      :aria-description="zoomable ? 'Drag across the plot to zoom in.' : undefined"
       @pointermove="onHover"
+      @pointerleave="onLeave"
       @pointerdown="startZoom"
       @pointerup="finishZoom"
       @pointercancel="cancelZoom"
@@ -615,7 +642,7 @@ function cancelZoom(event: PointerEvent) {
           v-for="bar in stackedBars"
           :key="`${bar.seriesIndex}:${bar.time}`"
           :x="bar.x" :y="bar.y" :width="bar.width" :height="bar.height"
-          :fill="bar.color"
+          :fill="bar.color" :opacity="emphasis(bar.seriesIndex)"
           class="ts-stacked-bar"
         ><title>{{ bar.name }}: {{ fmtAxisU(bar.value) }}</title></rect>
         <path
@@ -623,7 +650,7 @@ function cancelZoom(event: PointerEvent) {
           :key="'area' + i"
           :d="sp.area"
           :class="['ch-area', { 'ts-stacked-area': stackedLinesMode }]"
-          :style="{ color: sp.color, opacity: sp.opacity }"
+          :style="{ color: sp.color, opacity: sp.opacity * emphasis(sp.seriesIndex) }"
         />
         <path
           v-for="(sp, i) in seriesPaths"
@@ -631,11 +658,11 @@ function cancelZoom(event: PointerEvent) {
           :d="sp.d"
           class="ch-line ts-line"
           :stroke-dasharray="sp.lineStyle === 'dashed' ? '4 3' : undefined"
-          :style="{ color: sp.color, opacity: sp.opacity }"
+          :style="{ color: sp.color, opacity: sp.opacity * emphasis(sp.seriesIndex) }"
         />
         <template v-for="(sp, i) in seriesPaths" :key="'point' + i">
           <path v-if="sp.point" :d="`M${sp.point[0]},${sp.point[1]}h0`"
-            :stroke="sp.color" :opacity="sp.opacity"
+            :stroke="sp.color" :opacity="sp.opacity * emphasis(sp.seriesIndex)"
             stroke-width="4" stroke-linecap="round" vector-effect="non-scaling-stroke" />
         </template>
         <template v-if="selectableSeries">
@@ -679,7 +706,7 @@ function cancelZoom(event: PointerEvent) {
         <!-- Vertical grid lines (Grafana-style full grid) -->
         <line
           v-for="xl in xLabels"
-          :key="'v' + xl.label"
+          :key="'v' + xl.x"
           :x1="xl.x" :y1="padTop"
           :x2="xl.x" :y2="padTop + plotHeight"
           class="ch-grid"
@@ -727,7 +754,10 @@ function cancelZoom(event: PointerEvent) {
           v-for="tick in visibleXTicks"
           :key="`x-${tick.x}`"
           class="ts-axis-label ts-axis-label--bottom"
-          :style="{ left: `${(tick.x / svgWidth) * 100}%` }"
+          :style="{
+            left: `${(tick.labelX / svgWidth) * 100}%`,
+            visibility: readoutX != null && readout && Math.abs(tick.labelX - readoutX) < (tick.label.length + readout.label.length) * 3.4 + 10 ? 'hidden' : undefined,
+          }"
         >{{ tick.label }}</span>
         <span v-if="forecastRegion" class="ts-reference-label ts-forecast-label"
           :style="{ left: `${(forecastRegion.x / svgWidth) * 100}%`, top: `${(padTop / svgHeight) * 100}%` }">Now</span>
@@ -763,6 +793,7 @@ function cancelZoom(event: PointerEvent) {
         <span v-for="(marker, index) in markers" :key="index" class="ts-marker"
           :style="{ left: crosshairLeftPct + '%', top: marker.top + '%', background: marker.color }" />
       </template>
+      <time v-if="readout" class="ts-readout-time" :style="{ left: `${readoutX}px` }">{{ readout.label }}</time>
       <div v-if="drag" class="ts-selection" :style="{
         left: (plotLeftFrac + Math.min(drag.start, drag.end) * plotSpanFrac) * 100 + '%',
         width: Math.abs(drag.end - drag.start) * plotSpanFrac * 100 + '%',
@@ -779,16 +810,9 @@ function cancelZoom(event: PointerEvent) {
       />
     </div>
 
-    <div v-if="legendItems.length" class="ts-legend" :class="{ 'ts-legend--inspecting': readout, 'ts-legend--shared': sharedLegend }"
-      tabindex="0" aria-label="Chart values" @blur="onLeave">
-      <time v-if="readout" class="ts-readout-time">{{ readout.label }}</time>
-      <span v-for="(lg, i) in legendItems" :key="'lg' + i" class="ts-legend-item">
-        <span class="ts-legend-dot" :style="{ background: lg.color }"></span>
-        <span class="ts-legend-name" :title="lg.name">{{ lg.name }}</span>
-        <span v-if="readout" class="ts-legend-val mono">{{ readout.values[i] == null ? '—' : fmtAxisU(readout.values[i]!) }}</span>
-        <span v-else-if="lg.last" class="ts-legend-val mono">{{ lg.last }}</span>
-      </span>
-    </div>
+    <SeriesLegend v-if="hoverModel.series.length" :items="hoverModel.series" :unit="unitSuffix"
+      :selected="selected" :values="readout?.values" :mode="legendMode" :shared="sharedLegend"
+      @select="selectSeries" @highlight="highlighted = $event" @reset="resetSeries" />
     <p v-if="seriesCapNote" class="ts-series-cap">{{ seriesCapNote }}</p>
   </div>
 </template>

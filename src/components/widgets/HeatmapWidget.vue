@@ -77,7 +77,7 @@ function onCellKeydown(event: KeyboardEvent, row: number, column: number) {
   <div ref="root" class="heatmap-widget" :style="{ '--heatmap-columns': heatmap.columns }">
     <div class="heatmap-scroll" role="grid" aria-label="Heatmap values">
       <div v-for="(row, rowIndex) in heatmap.rows" :key="`${row.name}:${rowIndex}`" class="heatmap-row" :class="{ 'heatmap-row--active': activeCell?.row === rowIndex }" role="row">
-        <span class="heatmap-name" role="rowheader" :aria-label="row.name">{{ row.name }}</span>
+        <span class="heatmap-name" role="rowheader" :title="row.name" :aria-label="row.name">{{ row.name }}</span>
         <div class="heatmap-cells" role="presentation">
           <span
             v-for="(value, index) in row.cells"

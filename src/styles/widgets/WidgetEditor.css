@@ -54,7 +54,7 @@
 .we-panel-header strong { overflow: hidden; font-size: 12px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .we-panel-header span { overflow: hidden; color: var(--text-muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .we-panel-menu { flex: 0 0 auto; letter-spacing: 2px; }
-.we-preview-stage { display: flex; flex: 1; min-height: 0; flex-direction: column; justify-content: center; padding: var(--sp-3); }
+.we-preview-stage { --panel-chart-axis-size: 11px; display: flex; flex: 1; min-height: 0; flex-direction: column; justify-content: center; padding: var(--sp-3); }
 .we-preview-stage :deep(.ts-widget),
 .we-preview-stage :deep(.bar-widget),
 .we-preview-stage :deep(.table-widget) { min-height: 260px; }

@@ -16,6 +16,12 @@ describe('analysis dashboard panels', () => {
     expect(html).toContain('data-table'); expect(html).toContain('10.0%'); expect(html).toContain('&lt;script&gt;'); expect(html).not.toContain('<script>alert')
     expect(html).toContain('aria-expanded="false"')
   })
+  it('distinguishes a missing measurement from a count of zero', async () => {
+    expect(await render('counter', { type: 'counter' }, {})).toContain('No samples in this range')
+    const html = await render('counter', { type: 'counter', count: 0 }, {})
+    expect(html).toContain('Current value: 0')
+    expect(html).not.toContain('No samples in this range')
+  })
   it('shows configured states and no-data segments in the shared panel shell', async () => {
     const html = await render('state-timeline', { type: 'state-timeline', series: [{ name: 'payments', points: [[20, 0]] }], step_secs: 10, time_domain: { from: 0, to: 100 } }, { states: [{ value: 0, label: 'Offline', color: 'red' }] })
     expect(html).toContain('panel-card'); expect(html).toContain('Offline'); expect(html).toContain('No data'); expect(html).toMatch(/class="[^"]*missing[^\"]*state-segment/)
