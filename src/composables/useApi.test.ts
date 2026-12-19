@@ -339,4 +339,42 @@ describe('tenant-aware API transport', () => {
     expect(body.metric_names[0]).toBe('metric_0')
     expect(promqlMetricHints(Array.from({ length: 40 }, () => 'm'.repeat(120))).join('').length).toBeLessThanOrEqual(4096)
   })
+
+  it.each(['logs', 'spans'] as const)('scopes natural-language %s parsing to the current tenant', async mode => {
+    const parsed = { filters: [{ field: 'service_name', op: '=', value: 'checkout' }], search: 'timeout', confidence: 0.9 }
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify(parsed), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const { setStorageUserId } = await import('./storageScope')
+    setStorageUserId('user-a')
+    const { useTenant } = await import('./useTenant')
+    const { useApi } = await import('./useApi')
+    const api = useApi()
+    for (const tenant of ['customer-a', 'customer-b']) {
+      useTenant().activeTenant.value = tenant
+      await expect(api.parseQuery('checkout timeout', mode)).resolves.toEqual(parsed)
+      const [path, init] = fetchMock.mock.calls.at(-1)!
+      expect(path).toBe('/api/v1/parse-query')
+      expect(init.method).toBe('POST')
+      expect(init.credentials).toBe('same-origin')
+      expect(init.headers['X-Rush-Tenant']).toBe(tenant)
+      expect(JSON.parse(init.body)).toEqual({ query: 'checkout timeout', mode })
+    }
+  })
+
+  it('does not invalidate analytics reads after parsing natural language', async () => {
+    const fetchMock = vi.fn().mockImplementation(async (path: string) => new Response(JSON.stringify(
+      path.endsWith('/parse-query') ? { filters: [], search: 'timeout', confidence: 0.9 }
+        : { version: 'v1', signal: 'spans', operation: 'timeseries', data: { buckets: [], grouped: false } },
+    ), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const { setStorageUserId } = await import('./storageScope')
+    setStorageUserId('user-a')
+    const { useApi } = await import('./useApi')
+    const api = useApi()
+    const query = { time_range: { from: '2026-01-01T00:00:00Z', to: '2026-01-01T01:00:00Z' }, filters: [] }
+    await api.queryTimeseries(query)
+    await api.parseQuery('timeout', 'logs')
+    await api.queryTimeseries(query)
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(['/api/v1/query/execute', '/api/v1/parse-query'])
+  })
 })
