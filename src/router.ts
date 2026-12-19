@@ -197,6 +197,18 @@ const router = createRouter({
       props: true,
     },
     {
+      path: '/rum/:appName/errors',
+      name: 'rum-errors',
+      component: () => import('./views/RumErrorsView.vue'),
+      props: true,
+    },
+    {
+      path: '/rum/:appName/errors/:fingerprint',
+      name: 'rum-error',
+      component: () => import('./views/RumErrorDetailView.vue'),
+      props: true,
+    },
+    {
       // Replay links from before the session page.
       path: '/rum/:appName/replay/:sessionId',
       redirect: to => ({ name: 'rum-session', params: to.params, query: to.query }),
