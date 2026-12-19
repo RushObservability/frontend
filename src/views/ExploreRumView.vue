@@ -168,7 +168,7 @@ watch([minutes, activeTenant, app], () => search(), { immediate: true })
   </div>
 </template>
 
-<style scoped src="../styles/views/RumPages.css"></style>
+<style src="../styles/views/RumPages.css"></style>
 <style scoped>
 .search-section { display: flex; flex-direction: column; gap: var(--sp-2); }
 .rum-explore-search { flex: 1 1 420px; }

@@ -383,4 +383,4 @@ async function deleteReplay() {
   </RumAppLayout>
 </template>
 
-<style scoped src="../styles/views/RumPages.css"></style>
+<style src="../styles/views/RumPages.css"></style>

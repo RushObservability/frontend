@@ -126,9 +126,10 @@ async function fetchData() {
 
     vitals.value = vitalsRes.vitals
     pages.value = pagesRes.pages
-    errors.value = errorsRes.errors
-    sessions.value = sessionsRes.sessions
-    summary.value = summaryRes
+    errors.value = errorsRes.errors ?? []
+    sessions.value = sessionsRes.sessions ?? []
+    // Older APIs have no summary endpoint; keep the bar empty rather than wrong.
+    summary.value = typeof summaryRes?.sessions === 'number' ? summaryRes : null
   } finally {
     if (generation === dataGeneration) loadingData.value = false
   }

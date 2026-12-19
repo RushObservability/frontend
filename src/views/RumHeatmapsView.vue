@@ -83,7 +83,7 @@ watch([page, timeRange, activeTenant], async ([pagePath], _old, onCleanup) => {
       sort: 'recent',
       limit: 1,
     })
-    const id = list.sessions[0]?.session_id
+    const id = list.sessions?.[0]?.session_id
     if (!current) return
     if (!id) {
       background.value = 'none'
@@ -244,4 +244,4 @@ onBeforeUnmount(destroyReplayer)
   </RumAppLayout>
 </template>
 
-<style scoped src="../styles/views/RumPages.css"></style>
+<style src="../styles/views/RumPages.css"></style>

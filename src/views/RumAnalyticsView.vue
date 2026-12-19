@@ -109,7 +109,7 @@ watch(requestKey, () => {
   const key = requestKey.value
   overviewFailed.value = false
   api.rumAnalyticsOverview(request.value)
-    .then(res => { if (key === requestKey.value) overview.value = res })
+    .then(res => { if (key === requestKey.value) overview.value = res?.current && res.previous ? res : null })
     .catch(() => { if (key === requestKey.value) { overview.value = null; overviewFailed.value = true } })
   groups.forEach((_, index) => loadBreakdown(index))
 }, { immediate: true })
@@ -294,4 +294,4 @@ watch([selectedPage, () => timeRange.value, activeTenant], async ([page], _old, 
   </RumAppLayout>
 </template>
 
-<style scoped src="../styles/views/RumPages.css"></style>
+<style src="../styles/views/RumPages.css"></style>

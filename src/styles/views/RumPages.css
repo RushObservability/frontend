@@ -1,4 +1,4 @@
-/* Shared layout for the RUM tab pages (sessions, session, errors, analytics, heatmaps, settings). */
+/* Shared, unscoped layout for the RUM tab pages and Explore RUM mode. Every class is rum- prefixed. */
 
 .rum-section {
   display: grid;
@@ -251,7 +251,7 @@ textarea.rum-input { width: min(100%, 520px); min-height: 72px; resize: vertical
   overflow: hidden;
   background: var(--bg-void);
 }
-.rum-stage :deep(iframe) { border: 0; background: #fff; }
+.rum-stage iframe { border: 0; background: #fff; }
 .rum-controls {
   display: flex;
   flex-wrap: wrap;
@@ -321,7 +321,7 @@ textarea.rum-input { width: min(100%, 520px); min-height: 72px; resize: vertical
 
 /* Heatmaps */
 .rum-heatmap-stage { position: relative; overflow: auto; max-height: 75vh; background: var(--bg-void); }
-.rum-heatmap-stage :deep(iframe) { border: 0; background: #fff; }
+.rum-heatmap-stage iframe { border: 0; background: #fff; }
 .rum-heatmap-frame { position: relative; overflow: hidden; }
 .rum-heatmap-canvas { position: absolute; top: 0; left: 0; pointer-events: none; }
 .rum-bars { display: grid; gap: 6px; }

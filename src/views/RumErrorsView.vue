@@ -48,7 +48,7 @@ watch([() => props.appName, activeTenant, status, timeRange], async (_value, _ol
       status: status.value,
       limit: 100,
     })
-    if (current) issues.value = res.errors
+    if (current) issues.value = res.errors ?? []
   } catch {
     if (current) failed.value = true
   } finally {
@@ -137,4 +137,4 @@ function openIssue(issue: RumIssue) {
   </RumAppLayout>
 </template>
 
-<style scoped src="../styles/views/RumPages.css"></style>
+<style src="../styles/views/RumPages.css"></style>

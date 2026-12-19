@@ -33,7 +33,9 @@ watch(() => [props.appName, props.fingerprint], async (_value, _old, onCleanup) 
   failed.value = false
   try {
     const res = await api.rumErrorDetail(props.fingerprint, props.appName)
-    if (current) issue.value = res
+    if (!current) return
+    issue.value = res?.fingerprint ? res : null
+    failed.value = !issue.value
   } catch {
     if (current) failed.value = true
   } finally {
@@ -159,4 +161,4 @@ function sessionLink(occurrence: RumIssueOccurrence) {
   </RumAppLayout>
 </template>
 
-<style scoped src="../styles/views/RumPages.css"></style>
+<style src="../styles/views/RumPages.css"></style>

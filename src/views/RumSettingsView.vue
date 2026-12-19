@@ -303,4 +303,4 @@ watch([() => props.appName, activeTenant], async (_value, _old, onCleanup) => {
   </RumAppLayout>
 </template>
 
-<style scoped src="../styles/views/RumPages.css"></style>
+<style src="../styles/views/RumPages.css"></style>

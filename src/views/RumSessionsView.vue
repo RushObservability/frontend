@@ -70,7 +70,7 @@ watch([() => JSON.stringify(requests.value), activeTenant], async (_value, _old,
   try {
     const results = await Promise.all(requests.value.map(request => api.rumSessions(request)))
     if (!current) return
-    sessions.value = results.length > 1 ? mergeSessionLists(results.map(result => result.sessions), PAGE_SIZE) : results[0]!.sessions
+    sessions.value = results.length > 1 ? mergeSessionLists(results.map(result => result.sessions ?? []), PAGE_SIZE) : results[0]!.sessions ?? []
     total.value = results.length > 1 ? null : results[0]!.total ?? null
     watched.value = watchedSessions()
   } catch {
@@ -182,4 +182,4 @@ function openSession(session: RumSessionSummary) {
   </RumAppLayout>
 </template>
 
-<style scoped src="../styles/views/RumPages.css"></style>
+<style src="../styles/views/RumPages.css"></style>
