@@ -27,7 +27,7 @@ function load<T>(key: string, maxEntries: number): HistoryEntry<T>[] {
 }
 
 function persist<T>(key: string, entries: HistoryEntry<T>[], maxEntries: number) {
-  try { localStorage.setItem(key, JSON.stringify(entries.slice(0, maxEntries))) } catch { /* best effort */ }
+  try { localStorage.setItem(key, JSON.stringify(entries.filter(entry => !containsSensitiveMaterial(entry)).slice(0, maxEntries))) } catch { /* best effort */ }
 }
 
 export function useQueryHistory<T>(storageKey: string, maxEntries = 100) {

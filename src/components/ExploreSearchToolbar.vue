@@ -4,6 +4,7 @@ defineProps<{
   viewMode: 'spans' | 'logs'
   live: boolean
   shareCopied: boolean
+  shareDisabled?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -34,7 +35,7 @@ const emit = defineEmits<{
         Export
       </button>
       <slot name="saved" />
-      <button type="button" class="explore-toolbar-button" @click="emit('share')">
+      <button type="button" class="explore-toolbar-button" :disabled="shareDisabled" :title="shareDisabled ? 'Queries containing credentials cannot be shared' : 'Copy shareable link'" @click="emit('share')">
         <span aria-hidden="true">↗</span>{{ shareCopied ? 'Copied' : 'Share' }}
       </button>
       <slot name="history" />

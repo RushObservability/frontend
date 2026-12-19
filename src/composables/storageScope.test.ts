@@ -40,4 +40,21 @@ describe('scoped browser storage', () => {
     for (let i = 0; i < 40; i++) nested = { nested }
     expect(containsSensitiveMaterial(nested)).toBe(true)
   })
+
+  it.each([
+    ['Rush query', 'rush_qry_' + 'a'.repeat(64)],
+    ['Rush ingest', 'rush_ing_' + 'b'.repeat(64)],
+    ...['p', 'o', 'u', 's', 'r'].map(kind => [`GitHub ${kind}`, `gh${kind}_` + 'c'.repeat(36)]),
+    ['GitHub fine-grained', 'github_pat_' + 'd'.repeat(22) + '_' + 'e'.repeat(59)],
+  ])('detects bare %s credentials in query values', (_name, credential) => {
+    for (const value of [credential, `failed request ${credential} returned 403`, { filters: [{ field: 'Body', value: credential }] }, JSON.stringify({ search: credential })]) {
+      expect(containsSensitiveMaterial(value)).toBe(true)
+      // Repeated calls must not depend on regular-expression state.
+      expect(containsSensitiveMaterial(value)).toBe(true)
+    }
+  })
+
+  it.each(['rush_qry_', 'rush_ing_example', 'ghp_example', 'github_pat_example', 'service.name=github-api status=500'])('keeps short placeholders and ordinary searches: %s', query => {
+    expect(containsSensitiveMaterial(query)).toBe(false)
+  })
 })
