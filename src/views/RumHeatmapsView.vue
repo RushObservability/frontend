@@ -10,7 +10,7 @@ import { useTenant } from '../composables/useTenant'
 import type { RumHeatmap } from '../types'
 import { heatmapDots, scrollDepthRows } from '../lib/rumHeatmap'
 import { nsToMs } from '../lib/rumTime'
-import { FULL_SNAPSHOT, loadReplayer, replayEvents, type RrwebReplayer } from '../lib/rrwebPlayer'
+import { createReplayer, FULL_SNAPSHOT, replayEvents, type RrwebReplayer } from '../lib/rrwebPlayer'
 
 const props = defineProps<{ appName: string }>()
 const route = useRoute()
@@ -100,19 +100,21 @@ watch([page, timeRange, activeTenant], async ([pagePath], _old, onCleanup) => {
     background.value = 'ready'
     await nextTick()
     const pageview = (session.events ?? []).find(event => event.EventType === 'pageview' && event.PagePath === pagePath)
-    await renderBackground(events, pageview ? nsToMs(pageview.Timestamp) : 0)
+    await renderBackground(events, pageview ? nsToMs(pageview.Timestamp) : 0, () => current)
   } catch {
     if (current) background.value = 'error'
   }
 }, { immediate: true })
 
 /** Pause a replay just after the page view and stretch its frame to the full page height. */
-async function renderBackground(events: ReturnType<typeof replayEvents>, pageviewMs: number) {
+async function renderBackground(events: ReturnType<typeof replayEvents>, pageviewMs: number, isCurrent: () => boolean) {
   const root = frameEl.value
   if (!root) return
-  const Replayer = await loadReplayer()
-  if (frameEl.value !== root) return
-  const player = new Replayer(events, { root, mouseTail: false, showWarning: false })
+  const player = await createReplayer(root, events)
+  if (frameEl.value !== root || !isCurrent()) {
+    player.destroy()
+    return
+  }
   replayer.value = player
   const meta = player.getMetaData()
   const offset = pageviewMs ? Math.min(Math.max(0, pageviewMs - meta.startTime + 1000), meta.totalTime) : 0

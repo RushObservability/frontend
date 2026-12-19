@@ -1,12 +1,39 @@
-import type { eventWithTime, Replayer } from 'rrweb'
+import type { eventWithTime, playerConfig, Replayer } from 'rrweb'
+import { CssomStyles, extractStyles } from './rrwebStyles'
 
 export type RrwebReplayer = Replayer
 export type RrwebEvent = eventWithTime
 
 /** rrweb stays out of the main bundle: only the session and heatmap pages load it. */
-export async function loadReplayer(): Promise<typeof Replayer> {
+async function loadReplayer(): Promise<typeof Replayer> {
   const [rrweb] = await Promise.all([import('rrweb'), import('rrweb/dist/style.css')])
   return rrweb.Replayer
+}
+
+/**
+ * A Replayer that never puts inline styles into the replay iframe, which
+ * inherits the app's CSP: recorded CSS and style attributes are applied
+ * through CSSOM instead (see rrwebStyles.ts).
+ */
+export async function createReplayer(root: HTMLElement, events: RrwebEvent[], config: Partial<playerConfig> = {}): Promise<Replayer> {
+  const Replayer = await loadReplayer()
+  const styles = new CssomStyles()
+  const player = new Replayer(extractStyles(events), {
+    ...config,
+    root,
+    showWarning: false,
+    mouseTail: false,
+    // The virtual DOM writes style attributes when it syncs to the page; apply mutations directly instead.
+    useVirtualDom: false,
+    plugins: [styles.plugin],
+  })
+  // rrweb would inject its replay rules as an inline <style>; adopt them as a constructed sheet.
+  const internals = player as unknown as { insertStyleRules: (documentElement: HTMLElement) => void }
+  internals.insertStyleRules = documentElement => styles.adoptReplayerRules(documentElement.ownerDocument)
+  player.on('flush', () => styles.flush())
+  // The first snapshot can be built outside the event loop plugins see (on load, before any seek).
+  player.on('fullsnapshot-rebuilded', event => styles.plugin.handler?.(event as RrwebEvent, false, { replayer: player }))
+  return player
 }
 
 /** Replay chunks come straight from storage; keep the ones rrweb can play, in time order. */

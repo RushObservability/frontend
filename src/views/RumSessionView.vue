@@ -21,7 +21,7 @@ import {
 } from '../lib/rumInspector'
 import { markSessionWatched } from '../lib/rumSessions'
 import { formatDurationMs, formatOffset, initialOffset, nsToMs } from '../lib/rumTime'
-import { fitScale, FULL_SNAPSHOT, loadReplayer, replayEvents, type RrwebEvent, type RrwebReplayer } from '../lib/rrwebPlayer'
+import { createReplayer, fitScale, FULL_SNAPSHOT, replayEvents, type RrwebEvent, type RrwebReplayer } from '../lib/rrwebPlayer'
 
 const props = defineProps<{ appName: string; sessionId: string }>()
 const route = useRoute()
@@ -127,15 +127,11 @@ async function startPlayer() {
   const root = stage.value
   if (!root) return
   try {
-    const Replayer = await loadReplayer()
-    if (stage.value !== root) return
-    const player = new Replayer(recording.value, {
-      root,
-      speed: speed.value,
-      skipInactive: skipInactive.value,
-      showWarning: false,
-      mouseTail: false,
-    })
+    const player = await createReplayer(root, recording.value, { speed: speed.value, skipInactive: skipInactive.value })
+    if (stage.value !== root) {
+      player.destroy()
+      return
+    }
     player.on('resize', (dimension) => fit(player, dimension as { width: number; height: number }))
     player.on('finish', () => {
       playing.value = false
@@ -188,8 +184,11 @@ function seek(offset: number) {
   const player = replayer.value
   if (!player) return
   currentMs.value = Math.min(Math.max(0, offset), totalMs.value)
-  if (playing.value) player.play(currentMs.value)
-  else player.pause(currentMs.value)
+  // rrweb only rebuilds snapshots strictly before the target; earlier targets leave the old page showing.
+  const firstSnapshot = recording.value.find(event => event.type === FULL_SNAPSHOT)
+  const position = Math.max(currentMs.value, firstSnapshot ? firstSnapshot.timestamp - startMs.value + 1 : 0)
+  if (playing.value) player.play(position)
+  else player.pause(position)
 }
 
 function setSpeed(value: number) {
