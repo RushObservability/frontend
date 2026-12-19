@@ -78,10 +78,25 @@ import type {
   RumRecord,
   RumVitalsSummary,
   RumPageStats,
-  RumErrorGroup,
+  RumIssue,
+  RumIssueDetail,
+  RumIssueStatus,
   RumSessionSummary,
+  RumSessionsRequest,
+  RumSessionTrace,
+  RumTraceSession,
   RumAppEntry,
   RumCohortReport,
+  RumSummary,
+  RumSourceMap,
+  RumAnalyticsTotals,
+  RumBreakdownDimension,
+  RumBreakdownRow,
+  RumPageVitalRow,
+  RumPageBackendEndpoint,
+  RumHeatmap,
+  RumReplaySession,
+  RumRemoteConfig,
   ArgoApp,
   ArgoAppDetail,
   ArgoAppSet,
@@ -903,9 +918,11 @@ export function useApi() {
 
   async function createApiKey(data: {
     name: string
-    key_type: 'query' | 'ingest'
+    key_type: 'query' | 'ingest' | 'rum'
     /** Query keys only. */
     role?: ApiKeyRole
+    /** RUM keys only: exact browser origins (scheme://host[:port]). */
+    allowed_origins?: string[]
     /** Query keys only: allow SRE-agent investigations and natural-language search. */
     agent?: boolean
     signals: string[]
@@ -1343,26 +1360,95 @@ export function useApi() {
   }
 
   async function rumErrors(req: {
+    app_name?: string
     time_range: { from: string; to: string }
     filters: Filter[]
+    status?: RumIssueStatus | 'all'
     limit?: number
-  }): Promise<{ errors: RumErrorGroup[] }> {
+  }): Promise<{ errors: RumIssue[] }> {
     return await request('/rum/errors', {
       method: 'POST',
       body: JSON.stringify(req),
     })
   }
 
-  async function rumSessions(req: {
-    time_range: { from: string; to: string }
-    filters: Filter[]
-    limit?: number
-    offset?: number
-  }): Promise<{ sessions: RumSessionSummary[] }> {
+  async function rumSessions(req: RumSessionsRequest): Promise<{ sessions: RumSessionSummary[]; total?: number }> {
     return await request('/rum/sessions', {
       method: 'POST',
       body: JSON.stringify(req),
     })
+  }
+
+  type RumWindow = { app_name: string; time_range: { from: string; to: string }; filters?: Filter[] }
+  const post = (body: unknown) => ({ method: 'POST', body: JSON.stringify(body) })
+
+  function rumSummary(req: RumWindow): Promise<RumSummary> {
+    return request('/rum/summary', post(req))
+  }
+
+  function rumAnalyticsOverview(req: RumWindow): Promise<{ current: RumAnalyticsTotals; previous: RumAnalyticsTotals }> {
+    return request('/rum/analytics/overview', post(req))
+  }
+
+  function rumBreakdown(req: RumWindow & { dimension: RumBreakdownDimension; limit?: number }): Promise<{ rows: RumBreakdownRow[] }> {
+    return request('/rum/analytics/breakdown', post(req))
+  }
+
+  function rumPageVitals(req: RumWindow & { percentile: 75 | 90 | 99 }): Promise<{ vitals: RumPageVitalRow[] }> {
+    return request('/rum/vitals', post({ ...req, filters: req.filters ?? [], group_by: 'page_path' }))
+  }
+
+  function rumPageBackend(req: { app_name: string; page_path: string; time_range: { from: string; to: string } }): Promise<{ endpoints: RumPageBackendEndpoint[] }> {
+    return request('/rum/page-backend', post(req))
+  }
+
+  function rumHeatmap(req: { app_name: string; page_path: string; time_range: { from: string; to: string } }): Promise<RumHeatmap> {
+    return request('/rum/heatmap', post(req))
+  }
+
+  function rumSessionTraces(id: string): Promise<{ traces: RumSessionTrace[] }> {
+    return request(`/rum/session/${encodePathSegment(id)}/traces`)
+  }
+
+  function rumTraceSession(traceId: string): Promise<RumTraceSession> {
+    return request(`/rum/trace/${encodePathSegment(traceId)}/session`)
+  }
+
+  function rumErrorDetail(fingerprint: string, appName: string): Promise<RumIssueDetail> {
+    return request(`/rum/errors/${encodePathSegment(fingerprint)}?${new URLSearchParams({ app_name: appName })}`)
+  }
+
+  function setRumErrorStatus(fingerprint: string, appName: string, status: RumIssueStatus): Promise<unknown> {
+    return request(`/rum/errors/${encodePathSegment(fingerprint)}/status`, { method: 'POST', body: JSON.stringify({ app_name: appName, status }) })
+  }
+
+  function rumReplay(sessionId: string): Promise<{ events?: unknown[] }> {
+    return request(`/rum/replay/${encodePathSegment(sessionId)}`)
+  }
+
+  function rumReplaySessions(appName: string): Promise<{ session_ids: string[]; sessions?: RumReplaySession[] }> {
+    return request(`/rum/replay/available/${encodePathSegment(appName)}`)
+  }
+
+  async function deleteRumReplay(sessionId: string): Promise<void> {
+    await request(`/rum/replay/${encodePathSegment(sessionId)}`, { method: 'DELETE' })
+  }
+
+  function getRumConfig(appName: string): Promise<RumRemoteConfig> {
+    return request(`/rum/config/${encodePathSegment(appName)}`)
+  }
+
+  function setRumConfig(appName: string, config: RumRemoteConfig): Promise<RumRemoteConfig> {
+    return request(`/rum/config/${encodePathSegment(appName)}`, { method: 'PUT', body: JSON.stringify(config) })
+  }
+
+  function listRumSourceMaps(appName: string): Promise<{ sourcemaps: RumSourceMap[] }> {
+    return request(`/rum/sourcemaps?${new URLSearchParams({ app_name: appName })}`)
+  }
+
+  async function deleteRumSourceMap(appName: string, map: Pick<RumSourceMap, 'app_version' | 'file_url_suffix'>): Promise<void> {
+    const params = new URLSearchParams({ app_name: appName, app_version: map.app_version, file_url_suffix: map.file_url_suffix })
+    await request(`/rum/sourcemaps?${params}`, { method: 'DELETE' })
   }
 
   function rumCohorts(appName: string, firstAction: string, signal?: AbortSignal): Promise<RumCohortReport> {
@@ -2302,6 +2388,9 @@ export function useApi() {
     getUsage, getLabelBreakdown, getTelemetryQuality, getNoiseWaste,
     getUsageMeteringSummary, getUsageMeteringBreakdown, getUsageMeteringTenantBreakdown, getUsageMeteringTenants,
     rumApps, queryRumEvents, rumVitals, rumPages, rumErrors, rumSessions, rumSession, rumCohorts,
+    rumSummary, rumAnalyticsOverview, rumBreakdown, rumPageVitals, rumPageBackend, rumHeatmap, rumSessionTraces,
+    rumTraceSession, rumErrorDetail, setRumErrorStatus, rumReplay, rumReplaySessions, deleteRumReplay,
+    getRumConfig, setRumConfig, listRumSourceMaps, deleteRumSourceMap,
     promQuery, promQueryRange, promLabels, promLabelValues,
     getArgoApps, getArgoApp, getArgoAppSets,
     getFluxResources, getFluxSources, getFluxResource,

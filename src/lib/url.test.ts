@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { encodePathSegment, setupTokenFromFragment, withoutQueryParameter } from './url'
+import { encodePathSegment, parseAllowedOrigins, setupTokenFromFragment, withoutQueryParameter } from './url'
 
 describe('setupTokenFromFragment', () => {
   it('accepts setup tokens from a URL fragment', () => {
@@ -38,5 +38,21 @@ describe('encodePathSegment', () => {
 
   it.each(['.', '..'])('rejects the relative segment %s', segment => {
     expect(() => encodePathSegment(segment)).toThrow('Relative URL path segments')
+  })
+})
+
+describe('parseAllowedOrigins', () => {
+  it('normalizes exact origins and drops duplicates', () => {
+    expect(parseAllowedOrigins('https://shop.example.com/, http://localhost:5173\nhttps://shop.example.com')).toEqual({
+      origins: ['https://shop.example.com', 'http://localhost:5173'],
+      invalid: null,
+    })
+    expect(parseAllowedOrigins('  ')).toEqual({ origins: [], invalid: null })
+  })
+
+  it('rejects entries that are not a bare origin', () => {
+    for (const entry of ['shop.example.com', 'https://shop.example.com/app', 'https://a.example.com?x=1', 'ftp://files.example.com', 'https://user@example.com']) {
+      expect(parseAllowedOrigins(`https://ok.example.com, ${entry}`)).toEqual({ origins: [], invalid: entry })
+    }
   })
 })
