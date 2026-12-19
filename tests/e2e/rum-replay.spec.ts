@@ -3,7 +3,9 @@ import { expect, test, type Page } from '@playwright/test'
 const t0 = Date.parse('2026-12-18T10:00:00Z')
 const ns = (ms: number) => ms * 1e6
 
-// A minimal rrweb recording: meta, a full snapshot, then a click five seconds in.
+// A small rrweb recording with the kinds of styling a real page carries: an
+// inlined <style>, an inlined stylesheet <link>, style attributes, and a style
+// node plus a style attribute added by a mutation at 8 s.
 const recording = [
   { type: 4, timestamp: t0, data: { href: 'https://shop.example.com/cart', width: 800, height: 600 } },
   {
@@ -15,14 +17,33 @@ const recording = [
         type: 0, id: 1, childNodes: [
           { type: 1, id: 2, name: 'html', publicId: '', systemId: '' },
           { type: 2, id: 3, tagName: 'html', attributes: {}, childNodes: [
-            { type: 2, id: 4, tagName: 'head', attributes: {}, childNodes: [] },
-            { type: 2, id: 5, tagName: 'body', attributes: {}, childNodes: [{ type: 3, id: 6, textContent: 'Cart' }] },
+            { type: 2, id: 4, tagName: 'head', attributes: {}, childNodes: [
+              { type: 2, id: 7, tagName: 'style', attributes: { _cssText: 'body { color: rgb(255, 0, 0); }' }, childNodes: [{ type: 3, id: 8, textContent: '' }] },
+              { type: 2, id: 9, tagName: 'link', attributes: { rel: 'stylesheet', href: 'https://shop.example.com/app.css', _cssText: '.box { padding: 3px; }' }, childNodes: [] },
+            ] },
+            { type: 2, id: 5, tagName: 'body', attributes: { style: 'margin: 7px;' }, childNodes: [
+              { type: 2, id: 10, tagName: 'div', attributes: { class: 'box' }, childNodes: [{ type: 3, id: 6, textContent: 'Cart' }] },
+            ] },
           ] },
         ],
       },
     },
   },
   { type: 3, timestamp: t0 + 5_000, data: { source: 2, type: 2, id: 5, x: 20, y: 20 } },
+  {
+    type: 3,
+    timestamp: t0 + 8_000,
+    data: {
+      source: 0,
+      removes: [],
+      texts: [],
+      adds: [
+        { parentId: 4, nextId: null, node: { type: 2, id: 11, tagName: 'style', attributes: {}, childNodes: [] } },
+        { parentId: 11, nextId: null, node: { type: 3, id: 12, textContent: 'div { border-top: 2px solid rgb(0, 128, 0); }', isStyle: true } },
+      ],
+      attributes: [{ id: 10, attributes: { style: 'margin-left: 4px' } }],
+    },
+  },
   { type: 3, timestamp: t0 + 20_000, data: { source: 1, positions: [{ x: 30, y: 30, id: 5, timeOffset: 0 }] } },
 ]
 
@@ -40,6 +61,24 @@ const session = {
   environment: 'prod', has_replay: true, activity_score: 15,
 }
 
+/** Styles the replay iframe shows right now. */
+function replayedStyles(page: Page, selector = '.rum-stage iframe') {
+  return page.locator(selector).evaluate(frame => {
+    const doc = (frame as HTMLIFrameElement).contentDocument!
+    const body = getComputedStyle(doc.body)
+    const box = getComputedStyle(doc.querySelector('.box')!)
+    return { color: body.color, margin: body.marginTop, padding: box.paddingTop, border: box.borderTopWidth, indent: box.marginLeft }
+  })
+}
+
+/** CSP problems a page reports: console errors and report-uri requests. */
+function watchCsp(page: Page): string[] {
+  const problems: string[] = []
+  page.on('console', message => { if (message.text().includes('Content Security Policy')) problems.push(message.text()) })
+  page.on('request', request => { if (request.url().includes('/csp-report')) problems.push(`report: ${request.url()}`) })
+  return problems
+}
+
 async function stub(page: Page, requests: Array<{ path: string; method: string; body: unknown }> = []) {
   await page.route('**/api/v1/**', async route => {
     const request = route.request()
@@ -52,6 +91,12 @@ async function stub(page: Page, requests: Array<{ path: string; method: string; 
       '/api/v1/rum/session/sess-1/traces': { traces: [{ trace_id: 'trace-pay', timestamp: '2026-12-18 10:00:05.210', name: 'POST /pay', status: 'ERROR', http_status: 502, duration_ms: 290, service: 'payments' }] },
       '/api/v1/rum/replay/sess-1': { events: recording },
       '/api/v1/rum/sessions': { sessions: [session], total: 1 },
+      '/api/v1/rum/analytics/breakdown': { rows: [{ value: '/cart', visitors: 2, sessions: 2, page_views: 3, bounce_rate: 0 }] },
+      '/api/v1/rum/heatmap': {
+        clicks: [{ x_pct: 0.5, y_px: 20, count: 3, fixed: false }],
+        rage_clicks: [],
+        scroll: [{ depth_pct: 0, sessions: 2 }, { depth_pct: 50, sessions: 1 }],
+      },
       '/api/v1/rum/errors/fp-1': {
         fingerprint: 'fp-1', error_type: 'TypeError', message: 'total is undefined', count: 3, sessions: 2, users: 2,
         first_seen: '2026-12-18 09:00:00', last_seen: '2026-12-18 10:00:06', app_versions: ['1.4.0'], status: 'active',
@@ -64,6 +109,7 @@ async function stub(page: Page, requests: Array<{ path: string; method: string; 
 }
 
 test('plays a session replay with a merged, playback-synced inspector', async ({ page }) => {
+  const csp = watchCsp(page)
   await stub(page)
   await page.goto('/rum/shop/replay/sess-1?t=5500')
   await expect(page).toHaveURL(/\/rum\/shop\/sessions\/sess-1\?t=5500$/)
@@ -76,12 +122,20 @@ test('plays a session replay with a merged, playback-synced inspector', async ({
   await expect(page.getByText('0:05 / 0:20')).toBeVisible()
   await expect(timeline.locator('[aria-current="time"]')).toContainText('POST')
   await expect(page.locator('.rum-stage iframe')).toHaveCount(1)
+  // Recorded styles apply through CSSOM even though the app's CSP blocks inline styles.
+  await expect.poll(() => replayedStyles(page)).toEqual({ color: 'rgb(255, 0, 0)', margin: '7px', padding: '3px', border: '0px', indent: '0px' })
 
   await timeline.getByRole('button', { name: /TypeError total is undefined/ }).click()
   await expect(page.getByText('0:06 / 0:20')).toBeVisible()
   await expect(timeline.locator('.st-frame-fn')).toHaveText('pay')
+  await page.goto('/rum/shop/sessions/sess-1?t=9000')
+  await expect(page.getByText('0:09 / 0:20')).toBeVisible()
+  await expect.poll(() => replayedStyles(page)).toEqual({ color: 'rgb(255, 0, 0)', margin: '7px', padding: '3px', border: '2px', indent: '4px' })
+  // Seeking back before the mutation rebuilds the snapshot and drops its styles again.
   await timeline.getByRole('button', { name: /Page view \/cart/ }).click()
   await expect(page.getByText('0:00 / 0:20')).toBeVisible()
+  await expect.poll(() => replayedStyles(page)).toEqual({ color: 'rgb(255, 0, 0)', margin: '7px', padding: '3px', border: '0px', indent: '0px' })
+  expect(csp).toEqual([])
 
   await page.getByRole('group', { name: 'Show kinds' }).getByRole('button', { name: 'Network' }).click()
   await expect(timeline.getByRole('button', { name: /POST https/ })).toHaveCount(0)
@@ -128,4 +182,15 @@ test('changes an error status and opens an occurrence at the error time', async 
   await page.getByRole('link', { name: 'Watch replay' }).click()
   await expect(page).toHaveURL(`/rum/shop/sessions/sess-1?at=${t0 + 6_000}`)
   await expect(page.getByText('0:06 / 0:20')).toBeVisible()
+})
+
+test('draws heatmap clicks over a styled replay snapshot', async ({ page }) => {
+  const csp = watchCsp(page)
+  await stub(page)
+  await page.goto('/rum/shop/heatmaps')
+  await expect(page.getByLabel('Page')).toHaveValue('/cart')
+  await expect(page.getByRole('img', { name: '1 click spots on /cart' })).toBeVisible()
+  await expect.poll(() => replayedStyles(page, '.rum-heatmap-stage iframe')).toMatchObject({ color: 'rgb(255, 0, 0)', margin: '7px', padding: '3px' })
+  await expect(page.getByRole('meter', { name: 'Reached 50%' })).toHaveAttribute('aria-valuenow', '50')
+  expect(csp).toEqual([])
 })
