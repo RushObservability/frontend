@@ -1486,6 +1486,14 @@ export interface RumPageVitalRow {
   poor_pct?: number
 }
 
+export interface RumAnalyticsBatch {
+  overview: { current: RumAnalyticsTotals; previous: RumAnalyticsTotals } | null
+  breakdowns: Partial<Record<RumBreakdownDimension, RumBreakdownRow[]>> | null
+  vitals: RumPageVitalRow[] | null
+  percentile: 75 | 90 | 99
+  meta: { partial: boolean }
+}
+
 export interface RumPageBackendEndpoint {
   service: string
   name: string

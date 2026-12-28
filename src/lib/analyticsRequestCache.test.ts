@@ -262,7 +262,7 @@ describe('analytics request coordinator', () => {
       '/query', '/query/count', '/query/timeseries', '/query/group', '/explore/search', '/logs',
       '/logs/context', '/rum/vitals', '/monitors/preview', '/funnels/abc/run',
       '/anomaly-events/abc/analyze', '/anomaly-events/abc/evidence', '/rum/summary', '/rum/heatmap', '/rum/page-backend',
-      '/rum/analytics/overview', '/rum/analytics/breakdown',
+      '/rum/analytics/overview', '/rum/analytics/breakdown', '/rum/analytics/batch',
     ]) expect(isIdempotentAnalyticsPost(route, 'POST')).toBe(true)
     for (const route of ['/dashboards', '/monitors', '/settings/query-limits', '/auth/logout', '/rum/errors/abc/status', '/rum/sourcemaps']) {
       expect(isIdempotentAnalyticsPost(route, 'POST')).toBe(false)
