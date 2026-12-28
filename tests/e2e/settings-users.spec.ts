@@ -12,6 +12,10 @@ async function stubUsers(page: Page, count = 86, failGroups = false) {
       tenant_id: 'default', created_at: '2026-09-13T12:00:00Z',
     })),
     failGroups,
+    passwordPolicy: {
+      min_length: 12, require_uppercase: false, require_lowercase: false, require_digit: false, require_symbol: false,
+    },
+    rejectPolicy: false,
   }
   await page.route('**/api/v1/**', async route => {
     const path = new URL(route.request().url()).pathname
@@ -19,6 +23,13 @@ async function stubUsers(page: Page, count = 86, failGroups = false) {
     let body: unknown = { keys: [], groups: [], users: [], links: [], channels: [], skills: [], values: [], providers: [], mappings: [], sessions: [], routes: [] }
     if (path === '/api/v1/auth/me') body = { user: { id: '0', username: 'admin@example.com', role: 'admin' } }
     if (path === '/api/v1/tenants') body = { tenants: [{ id: 'default', name: 'default', enabled: true }] }
+    if (path === '/api/v1/settings/password-policy') {
+      if (method === 'PUT') {
+        if (state.rejectPolicy) return route.fulfill({ status: 403 })
+        state.passwordPolicy = route.request().postDataJSON()
+      }
+      body = { policy: state.passwordPolicy, min_length_floor: 12, min_length_ceiling: 256, max_bytes: 1024 }
+    }
     if (path === '/api/v1/users') body = { users: state.users }
     if (path === '/api/v1/groups') body = { groups: [
       { id: 'admins', name: 'Administrators', permissions: ['admin'] },
@@ -125,6 +136,7 @@ test('self password change asks for the current password and shows rejections', 
   await modal.getByRole('button', { name: 'Cancel' }).click()
 
   await rows.first().getByRole('button', { name: 'Password', exact: true }).click()
+  await expect(modal.getByLabel('New password')).toHaveAccessibleDescription(/At least 12 characters/)
   await modal.getByLabel('New password').fill('next-Secret-123')
   await modal.getByLabel('Confirm password').fill('next-Secret-123')
   await expect(modal.getByRole('button', { name: 'Save' })).toBeDisabled()
@@ -135,6 +147,75 @@ test('self password change asks for the current password and shows rejections', 
   await modal.getByRole('button', { name: 'Save' }).click()
   await expect(modal).toHaveCount(0)
   expect(bodies.at(-1)).toEqual({ password: 'next-Secret-123', current_password: 'right' })
+})
+
+test('a failed policy lookup can be retried without losing password input', async ({ page }) => {
+  await stubUsers(page, 2)
+  await expect(page.getByLabel('Minimum length')).toHaveValue('12')
+  await page.route('**/api/v1/settings/password-policy', route => route.fulfill({ status: 404 }), { times: 1 })
+  await page.locator('#user-directory-table tbody tr').nth(1).getByRole('button', { name: 'Password' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Change password' })
+  await dialog.getByLabel('New password').fill('Sample reset phrase')
+  await dialog.getByLabel('Confirm password').fill('Sample reset phrase')
+  const submit = dialog.getByRole('button', { name: 'Save' })
+  await expect(submit).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Retry' }).click()
+  await expect(submit).toBeEnabled()
+})
+
+test('password settings apply to resets and new users only after a successful save', async ({ page }, testInfo) => {
+  const state = await stubUsers(page, 2)
+  const card = page.locator('.password-policy-card')
+  const minimum = card.getByLabel('Minimum length')
+  const save = card.getByRole('button', { name: 'Save password policy' })
+  await expect(minimum).toHaveValue('12')
+  await expect(save).toBeDisabled()
+  for (const invalid of ['11', '257', '15.5', '']) {
+    await minimum.fill(invalid)
+    await expect(save).toBeDisabled()
+  }
+  await minimum.fill('16')
+  for (const checkbox of await card.getByRole('checkbox').all()) await checkbox.check()
+  state.rejectPolicy = true
+  await save.click()
+  await expect(card.getByRole('alert')).toContainText('permission')
+  await expect(minimum).toHaveValue('16')
+  const reset = page.locator('#user-directory-table tbody tr').nth(1).getByRole('button', { name: 'Password' })
+  await reset.click()
+  const dialog = page.getByRole('dialog', { name: 'Change password' })
+  await expect(dialog.getByLabel('New password')).toHaveAccessibleDescription(/At least 12 characters/)
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+
+  state.rejectPolicy = false
+  await save.click()
+  await expect(card.getByRole('status')).toHaveText('Password policy saved.')
+  await expect(save).toBeDisabled()
+  expect(state.passwordPolicy).toEqual({
+    min_length: 16, require_uppercase: true, require_lowercase: true, require_digit: true, require_symbol: true,
+  })
+  await card.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  await card.screenshot({ path: testInfo.outputPath('password-policy.png'), animations: 'disabled' })
+  await reset.click()
+  await expect(dialog.getByLabel('New password')).toHaveAccessibleDescription(/At least 16 characters.*Uppercase letter.*Lowercase letter.*Digit.*ASCII symbol/)
+  await expect(dialog.getByLabel('Current password')).toHaveCount(0)
+  const submit = dialog.getByRole('button', { name: 'Save' })
+  for (const value of ['Long passphrase 1', 'Long passphrase 1!']) {
+    await dialog.getByLabel('New password').fill(value)
+    await dialog.getByLabel('Confirm password').fill(value)
+    await expect(submit).toBeEnabled({ enabled: value.endsWith('!') })
+  }
+  await page.setViewportSize({ width: 390, height: 650 })
+  await dialog.screenshot({ path: testInfo.outputPath('change-password.png') })
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await page.getByRole('button', { name: 'Create User' }).click()
+  const drawer = page.locator('.group-drawer')
+  await expect(drawer.getByLabel('Password', { exact: true })).toHaveAccessibleDescription(/At least 16 characters/)
+  await drawer.getByPlaceholder('e.g. jdoe').fill('test')
+  await drawer.getByLabel('Password', { exact: true }).fill('short')
+  await expect(drawer.getByRole('button', { name: 'Create User' })).toBeDisabled()
+  await drawer.getByLabel('Password', { exact: true }).fill('Long passphrase 1!')
+  await expect(drawer.getByRole('button', { name: 'Create User' })).toBeEnabled()
 })
 
 for (const width of [1280, 390]) {

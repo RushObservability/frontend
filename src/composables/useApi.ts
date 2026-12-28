@@ -171,6 +171,21 @@ interface AuthResponse {
   }
 }
 
+export interface PasswordPolicy {
+  min_length: number
+  require_uppercase: boolean
+  require_lowercase: boolean
+  require_digit: boolean
+  require_symbol: boolean
+}
+
+export interface PasswordPolicySettings {
+  policy: PasswordPolicy
+  min_length_floor: number
+  min_length_ceiling: number
+  max_bytes: number
+}
+
 export interface SessionTimeoutSettings {
   idle_timeout_seconds: number
   absolute_timeout_seconds: number
@@ -1764,6 +1779,20 @@ export function useApi() {
       : await request<AuthResponse>('/auth/me')
   }
 
+  async function getPasswordPolicy(): Promise<PasswordPolicySettings> {
+    const settings = await request<PasswordPolicySettings>('/settings/password-policy')
+    if (!Number.isInteger(settings?.policy?.min_length) || !Number.isInteger(settings.max_bytes)) {
+      throw new Error('Password policy is unavailable.')
+    }
+    return settings
+  }
+
+  async function savePasswordPolicy(policy: PasswordPolicy): Promise<PasswordPolicySettings> {
+    return await request('/settings/password-policy', {
+      method: 'PUT', body: JSON.stringify(policy),
+    })
+  }
+
   async function getSessionTimeoutSettings(): Promise<SessionTimeoutSettings> {
     return await request('/settings/session-policy')
   }
@@ -2356,6 +2385,7 @@ export function useApi() {
 
   return {
     loading, error,
+    getPasswordPolicy, savePasswordPolicy,
     login, logout, getMe, listAuthSessions, revokeAuthSession, getSessionTimeoutSettings, saveSessionTimeoutSettings,
     getAuditEvents, verifyAuditChain,
     getTrace, queryEvents, queryExplore, queryCount, queryTimeseries, openInvestigationStream, getServices, serviceGraph, serviceTagBreakdown, serviceTimeBreakdown, serviceTimeBreakdownTimeseries, serviceLatencyHistogram, serviceEndpoints, serviceErrors, suggestValues, queryGroup,
