@@ -108,7 +108,19 @@ const priority = ref<number | null>(3)
 
 // ── Reference data ──
 const channels = ref<NotificationChannel[]>([])
-const existingMonitors = ref<Monitor[]>([])
+const existingMonitors = ref<Monitor[]>()
+const loadingMonitors = ref(false)
+watch(monitorType, async type => {
+  if (type !== 'composite' || existingMonitors.value || loadingMonitors.value) return
+  loadingMonitors.value = true
+  try {
+    existingMonitors.value = (await api.listMonitors()).monitors
+  } catch {
+    // Switching back to Composite retries the list.
+  } finally {
+    loadingMonitors.value = false
+  }
+})
 
 // ── Options ──
 const evalWindowOptions = [
@@ -841,12 +853,7 @@ async function handleSave() {
 onMounted(async () => {
   loading.value = true
   try {
-    const [channelRes, monRes] = await Promise.all([
-      api.listChannels(),
-      api.listMonitors(),
-    ])
-    channels.value = channelRes.channels
-    existingMonitors.value = monRes.monitors
+    channels.value = (await api.listChannels()).channels
 
     // If editing, load existing monitor data
     if (props.monitorId) {
@@ -1276,7 +1283,7 @@ onUnmounted(() => {
         <template v-if="monitorType === 'composite'">
           <div class="mf-composite-monitors">
             <div
-              v-for="(m, i) in existingMonitors.slice(0, 26)"
+              v-for="(m, i) in existingMonitors?.slice(0, 26)"
               :key="m.id"
               class="mf-comp-row"
               :class="{ selected: compositeConfig.monitor_ids.includes(m.id) }"
@@ -1291,8 +1298,8 @@ onUnmounted(() => {
                 <svg v-if="compositeConfig.monitor_ids.includes(m.id)" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg>
               </div>
             </div>
-            <div v-if="existingMonitors.length === 0" class="text-muted" style="font-size: 11px; padding: var(--sp-3)">
-              No existing alerts
+            <div v-if="!existingMonitors?.length" class="text-muted" style="font-size: 11px; padding: var(--sp-3)">
+              {{ loadingMonitors ? 'Loading alerts…' : existingMonitors ? 'No existing alerts' : 'Could not load alerts.' }}
             </div>
           </div>
           <div class="mf-field">

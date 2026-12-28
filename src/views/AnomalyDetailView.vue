@@ -6,6 +6,7 @@ import InvestigationPanel from '../components/InvestigationPanel.vue'
 import { PanelCard, TablePanel, TimeSeriesPanel } from '../components/panels'
 import type { TimeSeriesPanelSeries } from '../components/panels'
 import type { AnomalyRule, AnomalyEvent, CorrelationResponse, LogRecord, RushEvent, TimeseriesBucket } from '../types'
+import { exactLabelMatcher } from '../lib/anomalyQueries'
 import { metricNameInBraces, metricSelector } from '../lib/promqlNames'
 import { MAX_CHART_SERIES } from '../lib/chart'
 
@@ -258,7 +259,7 @@ async function fetchApmChart(start: number, end: number, windowSeconds: number) 
 function selectRange(idx: number) {
   selectedRange.value = idx
   fetchChart()
-  if (corrChartSeries.value.length) fetchCorrCharts()
+  if (correlations.value?.services.length) fetchCorrCharts()
 }
 
 function selectEvent(eventId: string) {
@@ -268,17 +269,20 @@ function selectEvent(eventId: string) {
   fetchCorrelations(eventId)
 }
 
+let correlationGeneration = 0
 async function fetchCorrelations(eventId: string) {
-  try {
-    correlations.value = await api.getEventCorrelations(eventId)
-    suspectedLogs.value = []
-    await fetchCorrCharts()
-    await fetchSuspectedLogs()
-  } catch {
-    correlations.value = null
-    corrChartSeries.value = []
-    suspectedLogs.value = []
-  }
+  const generation = ++correlationGeneration
+  correlations.value = null
+  corrChartSeries.value = []
+  suspectedLogs.value = []
+  suspectedLogsLoading.value = false
+  // The correlation endpoint only matches events with an HTTP status code.
+  if (focusedEvent.value && !/status_code="\d+"/.test(focusedEvent.value.metric)) return
+  const result = await api.getEventCorrelations(eventId).catch(() => null)
+  if (generation !== correlationGeneration || !result) return
+  correlations.value = result
+  await fetchCorrCharts()
+  if (generation === correlationGeneration) await fetchSuspectedLogs(generation)
 }
 
 const focusedEvent = computed(() =>
@@ -647,8 +651,7 @@ const corrCharts = computed(() => corrChartSeries.value.map((svc, si) => ({
   panel: correlationPanelSeries(svc, si),
 })))
 
-// Build a per-service PromQL query by injecting service_name into the metric selector
-function buildServiceQuery(metricStr: string, serviceName: string): string {
+function buildServiceQuery(metricStr: string, services: string[]): string {
   // metricStr is like "http_requests_total{status_code=\"400\"}" or just "http_requests_total"
   const braceIdx = metricStr.indexOf('{')
   let name: string
@@ -663,13 +666,14 @@ function buildServiceQuery(metricStr: string, serviceName: string): string {
     existingLabels = ''
   }
 
-  const svcLabel = `service_name=${JSON.stringify(serviceName)}`
+  const svcLabel = exactLabelMatcher('service_name', services)
   const allLabels = existingLabels ? `${existingLabels}, ${svcLabel}` : svcLabel
   // A dotted metric arrives as {__name__="a.b", …}: keep that matcher in the braces.
   const selector = name ? metricSelector(name, allLabels) : `{${allLabels}}`
   if (!name) name = metricNameInBraces(existingLabels) ?? ''
 
-  return isCounter(name) ? `sum(rate(${selector}[5m]))` : `sum(${selector})`
+  const expression = isCounter(name) ? `rate(${selector}[5m])` : selector
+  return `sum by (service_name)(${expression})`
 }
 
 async function fetchCorrCharts() {
@@ -697,38 +701,24 @@ async function fetchCorrCharts() {
     start = end - range.seconds
   }
 
-  const series: CorrChartData[] = []
-
-  // Query Prometheus for each correlated service in parallel
-  const promises = correlations.value.services.map(async (svc) => {
-    const query = buildServiceQuery(metricStr, svc.name)
-    try {
-      const resp = await api.promQueryRange(query, start, end, range.step)
-      if (!resp.result.length) return null
-
-      const r = resp.result[0]!
-      // Drop the last point — it may be a partial minute with incomplete data
-      const raw = r.values.slice(0, -1)
-      const timestamps = raw.map(([ts]) => ts * 1000)
-      const values = raw.map(([, v]) => parseFloat(v))
-      if (values.length < 2) return null
-
-      const bands = computeBands(values, rule.value!.alpha, rule.value!.sensitivity)
-      const allVals = [...values, ...bands.upper]
-      const maxVal = allVals.length ? Math.max(...allVals) * 1.1 : 1
-      const anomalyCount = countAnomalyStreaks(bands.anomalies)
-      return { name: svc.name, timestamps, values, bands, maxVal, anomalyCount, total: svc.total } as CorrChartData
-    } catch {
-      return null
-    }
+  const services = correlations.value.services
+  const query = buildServiceQuery(metricStr, services.map(svc => svc.name))
+  const response = await api.promQueryRange(query, start, end, range.step).catch(() => null)
+  if (services !== correlations.value?.services || range !== TIME_RANGES[selectedRange.value]) return
+  const byService = new Map(response?.result.map(row => [row.metric.service_name, row]))
+  corrChartSeries.value = services.flatMap(svc => {
+    const row = byService.get(svc.name)
+    if (!row) return []
+    // The last minute may still be incomplete.
+    const raw = row.values.slice(0, -1)
+    if (raw.length < 2) return []
+    const timestamps = raw.map(([ts]) => ts * 1000)
+    const values = raw.map(([, v]) => parseFloat(v))
+    const bands = computeBands(values, rule.value!.alpha, rule.value!.sensitivity)
+    const maxVal = Math.max(...values, ...bands.upper) * 1.1
+    const anomalyCount = countAnomalyStreaks(bands.anomalies)
+    return [{ name: svc.name, timestamps, values, bands, maxVal, anomalyCount, total: svc.total }]
   })
-
-  const results = await Promise.all(promises)
-  for (const r of results) {
-    if (r) series.push(r)
-  }
-
-  corrChartSeries.value = series
 }
 
 // ═══ Combined suspected-service logs (±5min from event) ═══
@@ -757,7 +747,7 @@ function tsToMs(ts: number): number {
   return ts * 1000                        // seconds
 }
 
-async function fetchSuspectedLogs() {
+async function fetchSuspectedLogs(generation: number) {
   const fe = focusedEvent.value
   const serviceNames = corrChartSeries.value.length
     ? corrChartSeries.value.map(s => s.name)
@@ -892,11 +882,11 @@ async function fetchSuspectedLogs() {
 
     // Sort by timestamp descending
     entries.sort((a, b) => b.timestamp - a.timestamp)
-    suspectedLogs.value = entries
+    if (generation === correlationGeneration) suspectedLogs.value = entries
   } catch {
-    suspectedLogs.value = []
+    if (generation === correlationGeneration) suspectedLogs.value = []
   } finally {
-    suspectedLogsLoading.value = false
+    if (generation === correlationGeneration) suspectedLogsLoading.value = false
   }
 }
 

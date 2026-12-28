@@ -143,3 +143,19 @@ for (const expression of [
     expect(state.saves).toHaveLength(0)
   })
 }
+
+test('only composite alerts load the monitor list, once', async ({ page }) => {
+  await stubMetricAlertApi(page)
+  let reads = 0
+  page.on('request', r => { if (r.url().endsWith('/api/v1/monitors')) reads++ })
+  await page.goto('/alerts/new')
+  const composite = page.getByRole('button', { name: 'Composite', exact: true })
+  await expect(composite).toBeVisible()
+  expect(reads).toBe(0)
+  await composite.click()
+  await expect(page.getByText('No existing alerts')).toBeVisible()
+  await page.getByRole('button', { name: 'Metric', exact: true }).click()
+  await composite.click()
+  await expect(page.getByText('No existing alerts')).toBeVisible()
+  expect(reads).toBe(1)
+})

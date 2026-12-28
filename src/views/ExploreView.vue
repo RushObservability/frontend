@@ -402,15 +402,6 @@ async function livePoll({ signal }: PollingRunContext) {
       group_by: groupByField.value || undefined,
     }
     // First paint still streams rows ahead of summaries. Live refreshes can update both together.
-    const latencyPromise = isLogs
-      ? Promise.resolve(null)
-      : settleLatencyTimeseries({
-          time_range: tr,
-          filters: activeFilters,
-          interval: intervalBucket,
-          search: searchParam,
-          include_heatmap: true,
-        }, signal)
     const response = await api.queryExplore({
       ...request,
       include_rows: true,
@@ -428,17 +419,9 @@ async function livePoll({ signal }: PollingRunContext) {
       liveNewIds.value = newIds
       livePrevIds = freshIds
     }
-    applyExploreRowsResponse(response, isLogs)
+    applyExploreRowsResponse(response, request)
 
     applyExploreSummaryResponse(response, isLogs)
-
-    const latencyResult = await latencyPromise
-    if (signal.aborted) return
-    if (latencyResult && 'response' in latencyResult) {
-      latencyTimeseries.value = latencyResult.response.buckets as TimeseriesBucket[]
-      latencyHeatmap.value = latencyResult.response.heatmap ?? []
-      if (scatterMode.value === 'heatmap' && !latencyHeatmap.value.length) scatterMode.value = 'trend'
-    }
   } catch (error) {
     // Swallow errors silently for live polling — don't let a transient
     // failure stick in api.error and replace the results table with an
@@ -1139,16 +1122,9 @@ function settleExploreRequest(request: ExploreSearchRequest, signal: AbortSignal
     .catch(error => ({ error }))
 }
 
-function settleLatencyTimeseries(
-  request: { time_range: { from: string; to: string }; filters: Filter[]; interval: string; search?: string; include_heatmap?: boolean },
-  signal: AbortSignal,
-) {
-  return api.queryTimeseries(request, undefined, signal)
-    .then(response => ({ response }))
-    .catch(error => ({ error }))
-}
-
-function applyExploreRowsResponse(response: ExploreSearchResponse, isLogs: boolean) {
+function applyExploreRowsResponse(response: ExploreSearchResponse, request: ExploreSearchRequest) {
+  const isLogs = request.signal === 'logs'
+  latencyRequest.value = !isLogs && response.rows.length ? request : undefined
   summaryReady.value = false
   total.value = response.count.value
   totalKind.value = response.count.kind
@@ -1331,6 +1307,7 @@ async function search(opts?: { skipHistory?: boolean }) {
     // Rows and summaries are independent requests so the table can paint as
     // soon as its query finishes. A superseding search aborts both requests.
     histogram.value = []
+    latencyRequest.value = undefined
     latencyTimeseries.value = []
     latencyHeatmap.value = []
     histogramPhase.value = 'waiting'
@@ -1361,27 +1338,18 @@ async function search(opts?: { skipHistory?: boolean }) {
       include_rows: false,
       include_summary: true,
     }, controller.signal)
-    const latencyPromise = isLogs
-      ? Promise.resolve(null)
-      : settleLatencyTimeseries({
-          time_range: timeRange.value,
-          filters: activeFilters,
-          interval: intervalBucket,
-          search: searchParam,
-          include_heatmap: true,
-        }, controller.signal)
     const response = await api.queryExplore({
       ...request,
       include_rows: true,
       include_summary: false,
     }, controller.signal)
     if (controller.signal.aborted || activeSearchController !== controller) return
-    applyExploreRowsResponse(response, isLogs)
+    applyExploreRowsResponse(response, request)
     queryDurationMs.value = Math.round(performance.now() - searchStart)
     searching.value = false
     if (!isLogs && !results.value.length) void checkSpanModeFallback(activeFilters, searchParam)
 
-    const [summaryResult, latencyResult] = await Promise.all([summaryPromise, latencyPromise])
+    const summaryResult = await summaryPromise
     if (controller.signal.aborted || activeSearchController !== controller) return
     if ('response' in summaryResult) {
       applyExploreSummaryResponse(summaryResult.response, isLogs)
@@ -1389,15 +1357,6 @@ async function search(opts?: { skipHistory?: boolean }) {
       api.error.value = null
       exploreSummaryWarning.value = 'Summaries are temporarily unavailable. Results are still complete.'
       histogramPhase.value = 'idle'
-    }
-    if (latencyResult && 'response' in latencyResult) {
-      latencyTimeseries.value = latencyResult.response.buckets as TimeseriesBucket[]
-      latencyHeatmap.value = latencyResult.response.heatmap ?? []
-      if (scatterMode.value === 'heatmap' && !latencyHeatmap.value.length) scatterMode.value = 'trend'
-    } else if (!isLogs) {
-      latencyTimeseries.value = []
-      latencyHeatmap.value = []
-      if (scatterMode.value === 'heatmap') scatterMode.value = 'trend'
     }
   } catch (err: any) {
     if (err?.name !== 'AbortError') {
@@ -1782,6 +1741,26 @@ const scatterExpanded = ref(false)
 const scatterMode = ref<'heatmap' | 'trend' | 'dots'>('heatmap')
 const latencyTimeseries = ref<TimeseriesBucket[]>([])
 const latencyHeatmap = ref<LatencyHeatmapCell[]>([])
+// The collapsed percentiles use loaded rows. Expand against the submitted search,
+// even if the user has since edited the query without running it.
+const latencyRequest = shallowRef<ExploreSearchRequest>()
+let loadedLatency: ExploreSearchRequest | undefined
+const showLatency = computed(() => scatterExpanded.value && viewMode.value === 'spans' && apmResultMode.value === 'individual')
+watch([latencyRequest, showLatency], async ([request, visible], _, onCleanup) => {
+  if (!visible || !request || request === loadedLatency) return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  const { time_range, filters, interval, search } = request
+  const result = await api.queryTimeseries({
+    time_range, filters, interval, search, include_heatmap: true,
+  }, undefined, controller.signal).catch(() => null)
+  if (controller.signal.aborted) return
+  if (result) loadedLatency = request
+  latencyTimeseries.value = (result?.buckets ?? []) as TimeseriesBucket[]
+  latencyHeatmap.value = result?.heatmap ?? []
+  if (scatterMode.value === 'heatmap' && !latencyHeatmap.value.length) scatterMode.value = 'trend'
+})
+
 const compareModeActive = ref(false)
 const scatterRangeLabel = computed(() => {
   if (customRange.value) return 'Custom'

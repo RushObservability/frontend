@@ -246,7 +246,7 @@ test('a partial overview keeps successful panels and retries only the missing ta
 })
 
 test('catalog and graph share fresh data while Refresh forces a new read', async ({ page }) => {
-  await stub(page)
+  const state = await stub(page)
   const reads: string[] = []
   page.on('request', request => {
     const url = new URL(request.url())
@@ -255,6 +255,7 @@ test('catalog and graph share fresh data while Refresh forces a new read', async
   await page.goto('/services?view=funnels')
   await expect(page.locator('.toggle-btn.active')).toHaveText('Funnels')
   expect(reads).toHaveLength(0)
+  expect(state.reads.some(url => url.pathname.includes('/suggest/'))).toBe(false)
   for (const name of ['Catalog', 'Graph', 'Catalog', 'Funnels', 'Graph']) {
     await page.getByRole('button', { name, exact: true }).click()
     await expect(page.locator('.toggle-btn.active')).toHaveText(name)
@@ -262,4 +263,27 @@ test('catalog and graph share fresh data while Refresh forces a new read', async
   expect(reads).toHaveLength(1)
   await page.getByRole('button', { name: 'Refresh', exact: true }).click()
   await expect.poll(() => reads.length).toBe(2)
+})
+
+test('catalog selection reuses fresh service data and Refresh skips hidden tabs', async ({ page }) => {
+  const state = await stub(page)
+  const reads = (path: string) => state.reads.filter(url => url.pathname === '/api/v1' + path).length
+  await page.goto('/services')
+  await expect(page.locator('tbody')).toContainText('120')
+  await page.getByText('payments', { exact: true }).first().click()
+  await expect(page.locator('.svc-stats-row')).toBeVisible()
+  expect(reads('/suggest/service_name')).toBe(1)
+  expect(reads('/services/graph')).toBe(1)
+  for (const name of ['Spans', 'Logs', 'Funnels', 'Overview']) {
+    await page.getByRole('tab', { name }).click()
+  }
+  await expect.poll(() => reads('/query')).toBe(2)
+  expect(reads('/funnels')).toBe(1)
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect.poll(() => reads('/services/overview')).toBe(2)
+  expect(reads('/services/graph')).toBe(2)
+  expect(reads('/query')).toBe(2)
+  expect(reads('/funnels')).toBe(1)
+  await page.getByRole('tab', { name: 'Logs' }).click()
+  await expect.poll(() => reads('/query')).toBe(3)
 })

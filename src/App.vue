@@ -301,7 +301,7 @@ watch(isAuthenticated, async (authed) => {
           <span>{{ linkedTenantNotice }}</span>
           <button type="button" class="tenant-link-notice-dismiss" aria-label="Dismiss" @click="dismissLinkedTenantNotice">&times;</button>
         </div>
-        <router-view :key="route.path" />
+        <router-view :key="route.name === 'usage' ? 'usage' : route.path" />
       </main>
     </div>
     <router-view v-else :key="route.path" />

@@ -2,6 +2,7 @@
 import { ref, shallowRef, onMounted, onUnmounted, computed, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useApi } from '../composables/useApi'
+import { takeCatalogGraph } from '../composables/serviceCatalog'
 import { useFeatures } from '../composables/useFeatures'
 import { useTenant } from '../composables/useTenant'
 import SpanLogTable from '../components/SpanLogTable.vue'
@@ -13,7 +14,7 @@ import { HistogramPanel, TimeSeriesPanel } from '../components/panels'
 import TimeseriesWidget from '../components/widgets/TimeseriesWidget.vue'
 import { provideChartHover } from '../composables/useChartHover'
 import type { TimeSeriesPanelSeries } from '../components/panels'
-import type { TimeDomain, GraphNode, GraphEdge, TimeseriesBucket, RushEvent, Filter, Funnel, FunnelResult, FunnelStep, DeployMarker, ServiceSignals, ServiceOverview, EndpointRow, ErrorGroup } from '../types'
+import type { TimeDomain, ServiceGraph, GraphNode, GraphEdge, TimeseriesBucket, RushEvent, Filter, Funnel, FunnelResult, FunnelStep, DeployMarker, ServiceSignals, ServiceOverview, EndpointRow, ErrorGroup } from '../types'
 import { applyTimeRangeOverride, useTimeRangePreference } from '../composables/useTimeRangePreference'
 import { serviceQueryInterval, serviceQueryBucketSeconds } from '../lib/serviceQuery'
 import { parseUtcTimestamp } from '../lib/utcTimestamp'
@@ -127,10 +128,7 @@ function svcFilters(): Filter[] {
 }
 
 // ═══ Lazy loading ═══
-// Below-the-fold sections (recent spans/logs, funnels) fetch only once their
-// area scrolls near the viewport, so the first paint isn't blocked on queries
-// the user may never look at. `*Seen` flags let a window change (minutes) refetch
-// a section that's already been revealed without waking ones still unseen.
+// A refresh invalidates hidden tabs. The next visit loads their new window.
 const tracesSeen = ref(false)
 const tracesLoading = ref(false)
 // Rows are only replaced, so skip deep proxies over every span.
@@ -143,12 +141,8 @@ const logNextCursor = ref<string | null>(null)
 const logSpansScanned = ref(0)
 let logsGeneration = 0
 const funnelsSeen = ref(false)
-const funnelsRef = ref<HTMLElement | null>(null)
 // Combined Endpoints / Top Errors tabbed card (APM Logs is now its own top-level tab).
-const tabsCardRef = ref<HTMLElement | null>(null)
 const activeServiceTab = ref<'endpoints' | 'errors'>('endpoints')
-let lazyObservers: IntersectionObserver[] = []
-let observersReady = false
 
 // ═══ Top-level tabs ═══
 // The page used to be one long vertical scroll (overview → charts → endpoints/
@@ -156,7 +150,7 @@ let observersReady = false
 // split into top-level tabs, deep-linkable via the `?tab=` query param so a tab
 // is shareable and survives back/forward. Overview is populated by loadData()
 // on mount; the heavier Endpoints/Spans/Logs/Funnels views load the first time
-// their tab opens (their IntersectionObserver never fires while hidden).
+// their tab opens.
 type MainTab = 'overview' | 'endpoints' | 'spans' | 'logs' | 'funnels'
 const TABS: MainTab[] = ['overview', 'endpoints', 'spans', 'logs', 'funnels']
 
@@ -194,23 +188,6 @@ const mainTabs = computed<{ id: MainTab; label: string; dot: string }[]>(() => [
   { id: 'funnels',   label: 'Funnels',   dot: '' },
 ])
 
-function observeOnce(el: Element | null, cb: () => void) {
-  if (!el) return
-  if (typeof IntersectionObserver === 'undefined') { cb(); return } // SSR / old browsers
-  const obs = new IntersectionObserver((entries) => {
-    if (entries.some((e) => e.isIntersecting)) { obs.disconnect(); cb() }
-  }, { rootMargin: '300px 0px' })
-  obs.observe(el)
-  lazyObservers.push(obs)
-}
-
-function setupLazyObservers() {
-  if (observersReady) return
-  observersReady = true
-  observeOnce(tabsCardRef.value, loadActiveServiceTab)
-  observeOnce(funnelsRef.value, () => loadTabData('funnels'))
-}
-
 // Load the data backing the active Endpoints/Top-Errors sub-tab, skipping the
 // fetch if it has already loaded.
 function loadActiveServiceTab() {
@@ -224,7 +201,7 @@ function setServiceTab(t: 'endpoints' | 'errors') {
 }
 
 // Every tab shows service health. The graph and comparison panels belong to Overview.
-async function loadData() {
+async function loadData(catalogGraph?: ServiceGraph) {
   const generation = ++loadGeneration
   overviewController?.abort()
   overviewRequest = undefined
@@ -243,18 +220,17 @@ async function loadData() {
   chartHover.set(null)
   const filters = svcFilters()
 
-  // Only refresh the active table. Overview already includes both default modes.
-  if (activeTab.value === 'endpoints') loadActiveServiceTab()
-  if (tracesSeen.value && !tracesLoading.value) loadTraces()
-  if (logsSeen.value) loadLogTraces()
-  if (funnelsSeen.value) loadSvcFunnels()
+  tracesSeen.value = logsSeen.value = funnelsSeen.value = false
+  logsGeneration++
+  logNextCursor.value = null
+  if (activeTab.value !== 'overview') loadTabData(activeTab.value)
 
   const current = api.queryTimeseries({
     time_range: { from, to },
     filters,
     interval: detailInterval(),
   })
-  if (activeTab.value === 'overview') loadOverview(current)
+  if (activeTab.value === 'overview') loadOverview(current, catalogGraph)
   try {
     const result = await current
     if (generation !== loadGeneration) return
@@ -268,10 +244,10 @@ async function loadData() {
 }
 
 // Tab navigation reuses the current window. Refresh and time changes create a new one.
-function loadOverview(primary?: Promise<unknown>) {
+function loadOverview(primary?: Promise<unknown>, catalogGraph?: ServiceGraph) {
   if (!overviewWindow.value || overviewRequest) return
   overviewController = new AbortController()
-  overviewRequest = loadSecondaryCharts(overviewWindow.value, loadGeneration, overviewController.signal, primary)
+  overviewRequest = loadSecondaryCharts(overviewWindow.value, loadGeneration, overviewController.signal, primary, catalogGraph)
 }
 
 async function loadSecondaryCharts(
@@ -279,9 +255,10 @@ async function loadSecondaryCharts(
   generation: number,
   signal: AbortSignal,
   primary?: Promise<unknown>,
+  catalogGraph?: ServiceGraph,
 ) {
   // Let the primary chart and graph finish before starting the heavier overview.
-  const [graph] = await Promise.allSettled([api.serviceGraph(minutes.value, signal), primary])
+  const [graph] = await Promise.allSettled([catalogGraph ?? api.serviceGraph(minutes.value, signal), primary])
   if (generation !== loadGeneration) return
   if (graph.status === 'fulfilled') {
     graphNodes.value = graph.value.nodes
@@ -307,8 +284,8 @@ async function loadPreviousSeries(from: string, generation: number) {
   if (result && generation === loadGeneration) timeseriesPrev.value = result.buckets as TimeseriesBucket[]
 }
 
-// Recent spans/logs (the SpanLogTable feed). Lazy: only once scrolled near.
 async function loadTraces() {
+  const generation = loadGeneration
   tracesSeen.value = true
   tracesLoading.value = true
   const { from, to } = windowRange()
@@ -318,11 +295,11 @@ async function loadTraces() {
       filters: svcFilters(),
       limit: 100,
     })
-    traces.value = res.rows
+    if (generation === loadGeneration) traces.value = res.rows
   } catch {
-    // silent
+    if (generation === loadGeneration) traces.value = []
   } finally {
-    tracesLoading.value = false
+    if (generation === loadGeneration) tracesLoading.value = false
   }
 }
 
@@ -335,7 +312,7 @@ const MAX_LOG_SOURCE_SPANS = 5_000
 const logsCapped = computed(() => !!logNextCursor.value && logSpansScanned.value >= MAX_LOG_SOURCE_SPANS)
 
 async function loadLogTraces(append = false) {
-  if (append && (!logNextCursor.value || logsLoadingMore.value)) return
+  if (append && (activeTab.value !== 'logs' || !logNextCursor.value || logsLoadingMore.value)) return
   // A fresh load supersedes every request of the previous window, appends included.
   const generation = append ? logsGeneration : ++logsGeneration
   logsSeen.value = true
@@ -441,6 +418,7 @@ async function loadDeploys(from: string, to: string, generation: number) {
 
 async function initializeService() {
   const lookup = ++loadGeneration
+  const catalogGraph = takeCatalogGraph(serviceName.value, minutes.value)
   serviceStatus.value = 'checking'
   loading.value = true
   try {
@@ -449,9 +427,9 @@ async function initializeService() {
     // independently of the trace queries needed by this detail page.
     // Pass the name as the prefix: suggestions are capped at 20 sorted names,
     // so an unfiltered list misses every service past the first 20.
-    const names = await api.suggestValues('service_name', serviceName.value)
+    const found = !!catalogGraph || (await api.suggestValues('service_name', serviceName.value)).includes(serviceName.value)
     if (lookup !== loadGeneration) return
-    serviceStatus.value = names.includes(serviceName.value) ? 'found' : 'missing'
+    serviceStatus.value = found ? 'found' : 'missing'
   } catch {
     if (lookup !== loadGeneration) return
     // Keep the older catalog endpoint as a compatibility fallback for tenants
@@ -473,19 +451,15 @@ async function initializeService() {
     return
   }
 
-  const header = refreshService()
-  const generation = loadGeneration
-  if (activeTab.value !== 'overview' && activeTab.value !== 'endpoints') loadTabData(activeTab.value)
-  await header
-  if (generation === loadGeneration) await nextTick(setupLazyObservers)
+  loadSignals()
+  await loadData(catalogGraph)
 }
 
 onMounted(initializeService)
 onUnmounted(() => {
   overviewController?.abort()
   loadGeneration++
-  lazyObservers.forEach((o) => o.disconnect())
-  lazyObservers = []
+  logsGeneration++
 })
 watch(serviceName, () => {
   // Vue reuses this component for /services/:serviceName navigation. Clear the
@@ -1089,8 +1063,10 @@ const RANGE_OPTS = [
 ]
 
 async function loadSvcFunnels() {
+  const generation = loadGeneration
   try {
     const res = await api.listFunnels()
+    if (generation !== loadGeneration) return
     // Prefer funnels that reference this service; fall back to all
     const all = res.funnels ?? []
     const matching = all.filter((f: Funnel) =>
@@ -1567,7 +1543,7 @@ function sfTotalLoss(steps: FunnelResult['steps']): number {
       <!-- ░░░░ ENDPOINTS ░░░░ — per-endpoint RED + top errors -->
       <section v-show="activeTab === 'endpoints'" class="svc-panel">
       <!-- ═══ Endpoints / Top Errors (tabbed) ═══ -->
-      <div class="svc-tabs card service-table-frame" ref="tabsCardRef">
+      <div class="svc-tabs card service-table-frame">
         <div class="ep-header">
           <div class="svc-tab-row">
             <button class="svc-tab" :class="{ active: activeServiceTab === 'endpoints' }" @click="setServiceTab('endpoints')">Endpoints</button>
@@ -1707,7 +1683,7 @@ function sfTotalLoss(steps: FunnelResult['steps']): number {
       <!-- ░░░░ FUNNELS ░░░░ — trace funnel drop-off -->
       <section v-show="activeTab === 'funnels'" class="svc-panel">
       <!-- ═══ Trace Funnels ═══ -->
-      <div class="svc-funnels card" ref="funnelsRef">
+      <div class="svc-funnels card">
         <!-- Header row -->
         <div class="sf-header">
           <div class="sf-title">

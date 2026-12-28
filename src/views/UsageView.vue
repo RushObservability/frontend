@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import { useAuth } from '../composables/useAuth'
@@ -77,11 +77,11 @@ const loadingBreakdown = ref(false)
 onMounted(async () => {
   if (isAdmin.value && !tenantsLoaded.value) await loadTenants()
   selectedUsageTenant.value = isAdmin.value ? allTenantsValue : activeTenantName.value
-  loadUsage()
-  if (activeUsageSection.value === 'overview') {
-    loadStats()
-    if (isAdmin.value) loadIngestBuffer()
-  }
+  reloadUsage()
+})
+
+watch(activeUsageSection, () => {
+  if (route.name === 'usage' && reports) loadUsage()
 })
 
 function selectedUsageScope() {
@@ -92,30 +92,52 @@ function selectedUsageScope() {
       : {}
 }
 
+// Share pending and successful reads across tabs. A failed report can retry on the next visit.
+function shareReport<T>(load: () => Promise<T>) {
+  let report: Promise<T> | undefined
+  return () => report ??= load().catch(error => {
+    report = undefined
+    throw error
+  })
+}
+
+function createUsageReports() {
+  const to = new Date()
+  const days = daysBack.value
+  const from = new Date(to.getTime() - days * 86400000)
+  const range = { from: from.toISOString(), to: to.toISOString() }
+  const scope = selectedUsageScope()
+  const interval = ingestInterval.value
+  selectedTimeDomain.value = { from: from.getTime() / 1000, to: to.getTime() / 1000 }
+  return {
+    signal: shareReport(() => api.getUsage({ days, limit: 200, ...scope })),
+    summary: shareReport(() => api.getUsageMeteringSummary({ ...range, ...scope })),
+    breakdown: shareReport(() => api.getUsageMeteringBreakdown({ ...range, ...scope, interval })),
+    tenants: shareReport(() => api.getUsageMeteringTenantBreakdown({ ...range, interval })),
+    ranking: shareReport(() => api.getUsageMeteringTenants({ ...range, limit: 25 })),
+  }
+}
+
+let reports: ReturnType<typeof createUsageReports> | undefined
 async function loadUsage() {
   const requestId = ++usageRequestId
-  const requestedTenant = selectedUsageTenant.value
   loadingUsage.value = true
   loadError.value = ''
-  const to = new Date()
-  const from = new Date(to.getTime() - daysBack.value * 86400000)
-  const range = { from: from.toISOString(), to: to.toISOString() }
-  const usageScope = selectedUsageScope()
-  selectedTimeDomain.value = { from: from.getTime() / 1000, to: to.getTime() / 1000 }
-
-  // The original signal-usage view must remain useful when a newer optional
-  // metering endpoint is unavailable during a rolling backend deployment.
-  const interval = ingestInterval.value
   const overview = activeUsageSection.value === 'overview'
   const ingest = activeUsageSection.value === 'ingest'
-  const global = requestedTenant === allTenantsValue
+  const global = selectedUsageTenant.value === allTenantsValue
+  if (overview) {
+    if (!stats.value) loadStats()
+    if (isAdmin.value && !ingestBuffer.value) loadIngestBuffer()
+  }
+  reports ??= createUsageReports()
+  // Metering endpoints may be unavailable during a rolling backend deployment.
   const [signalResult, ingestResult, breakdownResult, tenantBreakdownResult, rankingResult] = await Promise.allSettled([
-    api.getUsage({ days: daysBack.value, limit: 200, ...usageScope }),
-    api.getUsageMeteringSummary({ ...range, ...usageScope }),
-    ingest || (overview && !global)
-      ? api.getUsageMeteringBreakdown({ ...range, ...usageScope, interval }) : null,
-    overview && global ? api.getUsageMeteringTenantBreakdown({ ...range, interval }) : null,
-    ingest && isAdmin.value && global ? api.getUsageMeteringTenants({ ...range, limit: 25 }) : null,
+    reports.signal(),
+    reports.summary(),
+    ingest || (overview && !global) ? reports.breakdown() : null,
+    overview && global ? reports.tenants() : null,
+    ingest && isAdmin.value && global ? reports.ranking() : null,
   ])
 
   if (requestId !== usageRequestId) return
@@ -134,6 +156,12 @@ async function loadUsage() {
 }
 
 function reloadUsage() {
+  reports = undefined
+  usage.value = null
+  metering.value = null
+  meteringBreakdown.value = null
+  tenantMeteringBreakdown.value = null
+  tenantRanking.value = null
   expandedMetric.value = null
   labelBreakdown.value = null
   loadUsage()
@@ -453,7 +481,7 @@ function treemapPct(label: LabelCardinality): number {
 
     <div v-if="loadError" class="usage-load-error" role="alert">
       <span>{{ loadError }}</span>
-      <button type="button" @click="loadUsage">Retry</button>
+      <button type="button" @click="reloadUsage">Retry</button>
     </div>
 
     <div class="usage-navigation-shell">
@@ -508,7 +536,7 @@ function treemapPct(label: LabelCardinality): number {
 
     <!-- The former Settings → Stats overview now lives here, above the
          query-usage detail so operators get system context before drilling in. -->
-    <div v-if="statsFailed" class="usage-load-error" role="alert">
+    <div v-if="statsFailed && activeUsageSection === 'overview'" class="usage-load-error" role="alert">
       <span>Could not load the collection snapshot.</span>
       <button type="button" @click="loadStats">Retry</button>
     </div>
