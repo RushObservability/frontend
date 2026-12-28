@@ -5,7 +5,8 @@ import { useApi } from '../composables/useApi'
 import InvestigationPanel from '../components/InvestigationPanel.vue'
 import { PanelCard, TablePanel, TimeSeriesPanel } from '../components/panels'
 import type { TimeSeriesPanelSeries } from '../components/panels'
-import type { AnomalyRule, AnomalyEvent, CorrelationResponse, LogRecord, RushEvent, TimeseriesBucket } from '../types'
+import type { AnomalyRule, AnomalyEvent, CorrelationResponse, TimeseriesBucket } from '../types'
+import { parseUtcTimestamp } from '../lib/utcTimestamp'
 import { exactLabelMatcher } from '../lib/anomalyQueries'
 import { metricNameInBraces, metricSelector } from '../lib/promqlNames'
 import { MAX_CHART_SERIES } from '../lib/chart'
@@ -275,6 +276,7 @@ async function fetchCorrelations(eventId: string) {
   correlations.value = null
   corrChartSeries.value = []
   suspectedLogs.value = []
+  evidenceWarning.value = null
   suspectedLogsLoading.value = false
   // The correlation endpoint only matches events with an HTTP status code.
   if (focusedEvent.value && !/status_code="\d+"/.test(focusedEvent.value.metric)) return
@@ -738,13 +740,12 @@ interface SuspectedLogEntry {
 
 const suspectedLogs = ref<SuspectedLogEntry[]>([])
 const suspectedLogsLoading = ref(false)
+const evidenceWarning = ref<string | null>(null)
 const suspectedLogPanelRows = computed<Record<string, unknown>[]>(() => suspectedLogs.value.map(log => ({ ...log })))
 
-function tsToMs(ts: number): number {
-  if (ts > 1e18) return ts / 1_000_000  // nanoseconds
-  if (ts > 1e15) return ts / 1_000       // microseconds
-  if (ts > 1e12) return ts               // milliseconds
-  return ts * 1000                        // seconds
+function logKey(ts: number, trace: string, service: string, body: string) {
+  // Correlation timestamps parse to milliseconds, while evidence retains sub-millisecond precision.
+  return JSON.stringify([Math.floor(ts), trace, service, body])
 }
 
 async function fetchSuspectedLogs(generation: number) {
@@ -755,71 +756,38 @@ async function fetchSuspectedLogs(generation: number) {
 
   if (!fe || !serviceNames.length) { suspectedLogs.value = []; return }
 
-  const eventTs = new Date(fe.created_at).getTime()
-  const from = new Date(eventTs - 5 * 60 * 1000).toISOString()
-  const to = new Date(eventTs + 5 * 60 * 1000).toISOString()
-
-  // Parse status code from event metric if available
-  const statusMatch = fe.metric?.match(/status_code="(\d+)"/)
-  const statusCode = statusMatch ? parseInt(statusMatch[1]!, 10) : null
-
   suspectedLogsLoading.value = true
   try {
-    const entries: SuspectedLogEntry[] = []
-
-    // 1. Fetch logs directly for each service via the logs API
-    const logPromises = serviceNames.map(svc =>
-      api.queryLogs({
-        time_range: { from, to },
-        filters: [{ field: 'ServiceName', op: '=', value: svc }],
-        limit: 100,
-      }).catch(() => ({ rows: [] as LogRecord[], total: 0 }))
-    )
-
-    // 2. Fetch spans (spans) for all services in parallel
-    const spanFilters = (svc: string) => {
-      const filters: Array<{ field: string; op: string; value: string | number }> = [
-        { field: 'service_name', op: '=', value: svc },
-      ]
-      if (statusCode !== null) {
-        filters.push({ field: 'http_status_code', op: '=', value: statusCode })
-      }
-      return filters
+    // One invalid service name would reject the entire batch.
+    const bytes = new TextEncoder()
+    const services = serviceNames.filter(name => name.trim() && bytes.encode(name).length <= 1024)
+    const evidence = services.length ? await api.getEventEvidence(fe.id, services).catch(() => null) : null
+    if (generation !== correlationGeneration) return
+    if (!evidence) evidenceWarning.value = 'Could not load service logs and spans.'
+    else if (evidence.meta.partial) {
+      evidenceWarning.value = evidence.logs === null ? 'Could not load service logs.' : 'Could not load spans.'
+    } else if (services.length !== serviceNames.length) {
+      evidenceWarning.value = 'Some service names were blank or too long to query.'
     }
 
-    const spanPromises = serviceNames.map(svc =>
-      api.queryEvents({
-        time_range: { from, to },
-        filters: spanFilters(svc),
-        limit: 100,
-      }).catch(() => ({ rows: [] as RushEvent[], total: 0 }))
-    )
-
-    const [logResults, spanResults] = await Promise.all([
-      Promise.all(logPromises),
-      Promise.all(spanPromises),
-    ])
-
-    // Convert logs to unified entries
-    for (const r of logResults) {
-      for (const log of (r.rows as LogRecord[])) {
-        entries.push({
-          timestamp: tsToMs(log.Timestamp),
-          source: 'log',
-          service_name: log.ServiceName,
-          severity: log.SeverityText || 'INFO',
-          body: log.Body,
-          trace_id: log.TraceId,
-        })
-      }
+    const entries: SuspectedLogEntry[] = []
+    for (const log of evidence?.logs ?? []) {
+      entries.push({
+        timestamp: log.Timestamp / 1_000_000,
+        source: 'log',
+        service_name: log.ServiceName,
+        severity: log.SeverityText || 'INFO',
+        body: log.Body,
+        trace_id: log.TraceId,
+      })
     }
 
     // Also include correlation endpoint's logs (may have additional entries)
     if (correlations.value?.logs?.length) {
-      const seen = new Set(entries.map(e => `${e.trace_id}:${e.timestamp}`))
+      const seen = new Set(entries.map(e => logKey(e.timestamp, e.trace_id, e.service_name, e.body)))
       for (const log of correlations.value.logs) {
-        const ts = new Date(log.timestamp).getTime()
-        const key = `${log.trace_id}:${ts}`
+        const ts = parseUtcTimestamp(log.timestamp)
+        const key = logKey(ts, log.trace_id, log.service_name, log.body)
         if (!seen.has(key)) {
           entries.push({
             timestamp: ts,
@@ -834,57 +802,53 @@ async function fetchSuspectedLogs(generation: number) {
     }
 
     // Convert spans to unified entries (span summary + span events)
-    for (const r of spanResults) {
-      for (const span of r.rows) {
-        const durationMs = span.duration_ns / 1_000_000
-        const statusLabel = span.status === 'STATUS_CODE_ERROR' ? 'ERROR' : span.http_status_code >= 400 ? 'WARN' : 'INFO'
-        entries.push({
-          timestamp: tsToMs(span.timestamp),
-          source: 'span',
-          service_name: span.service_name,
-          severity: statusLabel,
-          body: `${span.http_method} ${span.http_path} ${span.http_status_code} (${durationMs.toFixed(0)}ms)`,
-          trace_id: span.trace_id,
-          http_method: span.http_method,
-          http_path: span.http_path,
-          http_status_code: span.http_status_code,
-          duration_ms: durationMs,
-        })
+    for (const span of evidence?.spans ?? []) {
+      const durationMs = span.duration_ns / 1_000_000
+      const statusLabel = span.status === 'STATUS_CODE_ERROR' ? 'ERROR' : span.http_status_code >= 400 ? 'WARN' : 'INFO'
+      entries.push({
+        timestamp: span.timestamp / 1_000_000,
+        source: 'span',
+        service_name: span.service_name,
+        severity: statusLabel,
+        body: `${span.http_method} ${span.http_path} ${span.http_status_code} (${durationMs.toFixed(0)}ms)`,
+        trace_id: span.trace_id,
+        http_method: span.http_method,
+        http_path: span.http_path,
+        http_status_code: span.http_status_code,
+        duration_ms: durationMs,
+      })
 
-        // Extract span events (log-like entries embedded in each span)
-        if (span.event_names?.length) {
-          for (let ei = 0; ei < span.event_names.length; ei++) {
-            const evName = span.event_names[ei] || ''
-            const evTs = span.event_timestamps?.[ei]
-            const evAttrStr = span.event_attributes?.[ei] || '{}'
-            let attrSuffix = ''
-            try {
-              const attrs = typeof evAttrStr === 'string' ? JSON.parse(evAttrStr) : evAttrStr
-              const parts: string[] = []
-              for (const [k, v] of Object.entries(attrs)) {
-                parts.push(`${k}=${v}`)
-              }
-              if (parts.length) attrSuffix = ' ' + parts.join(' ')
-            } catch { /* ignore parse errors */ }
+      // Extract span events (log-like entries embedded in each span)
+      if (span.event_names?.length) {
+        for (let ei = 0; ei < span.event_names.length; ei++) {
+          const evName = span.event_names[ei] || ''
+          const evTs = span.event_timestamps?.[ei]
+          const evAttrStr = span.event_attributes?.[ei] || '{}'
+          let attrSuffix = ''
+          try {
+            const attrs = typeof evAttrStr === 'string' ? JSON.parse(evAttrStr) : evAttrStr
+            const parts: string[] = []
+            for (const [k, v] of Object.entries(attrs)) {
+              parts.push(`${k}=${v}`)
+            }
+            if (parts.length) attrSuffix = ' ' + parts.join(' ')
+          } catch { /* ignore parse errors */ }
 
-            entries.push({
-              timestamp: evTs ? tsToMs(evTs) : tsToMs(span.timestamp),
-              source: 'event',
-              service_name: span.service_name,
-              severity: evName.toLowerCase().includes('error') || evName.toLowerCase().includes('exception') ? 'ERROR' : 'INFO',
-              body: `${evName}${attrSuffix}`,
-              trace_id: span.trace_id,
-            })
-          }
+          entries.push({
+            timestamp: (evTs || span.timestamp) / 1_000_000,
+            source: 'event',
+            service_name: span.service_name,
+            severity: evName.toLowerCase().includes('error') || evName.toLowerCase().includes('exception') ? 'ERROR' : 'INFO',
+            body: `${evName}${attrSuffix}`,
+            trace_id: span.trace_id,
+          })
         }
       }
     }
 
     // Sort by timestamp descending
     entries.sort((a, b) => b.timestamp - a.timestamp)
-    if (generation === correlationGeneration) suspectedLogs.value = entries
-  } catch {
-    if (generation === correlationGeneration) suspectedLogs.value = []
+    suspectedLogs.value = entries
   } finally {
     if (generation === correlationGeneration) suspectedLogsLoading.value = false
   }
@@ -1218,7 +1182,8 @@ onMounted(async () => {
       <TablePanel
         title="Suspected Service Logs"
         description="Logs, spans, and span events near the selected anomaly."
-        caption="Entries collected within five minutes of the selected event."
+        :caption="suspectedLogs.length && evidenceWarning ? evidenceWarning : 'Entries collected within five minutes of the selected event.'"
+        :error="suspectedLogs.length ? null : evidenceWarning"
         source-label="Logs + Spans"
         :rows="suspectedLogPanelRows"
         :loading="suspectedLogsLoading"

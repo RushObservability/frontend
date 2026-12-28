@@ -399,5 +399,5 @@ export function isIdempotentAnalyticsPost(route: string, method: string): boolea
   if (route === '/query/execute') return true
   return /^\/(?:query(?:\/count|\/timeseries|\/group|\/scatter)?|explore\/search|logs(?:\/context|\/detail|\/histogram|\/count|\/group|\/patterns)?|stats|bubbleup|rum\/(?:query|vitals|pages|errors|sessions|summary|heatmap|page-backend|analytics\/(?:overview|breakdown))|monitors\/(?:preview|suggest))$/.test(route)
     || /^\/funnels\/[^/]+\/run$/.test(route)
-    || /^\/anomaly-events\/[^/]+\/analyze$/.test(route)
+    || /^\/anomaly-events\/[^/]+\/(?:analyze|evidence)$/.test(route)
 }
