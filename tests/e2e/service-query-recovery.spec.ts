@@ -45,6 +45,35 @@ async function stub(page: Page, chartBuckets = 1) {
   return state
 }
 
+test('service logs reuse the original window and cursor when retrying an older page', async ({ page }) => {
+  await stub(page)
+  const pages: ReturnType<typeof queryBody>[] = []
+  await page.route('**/api/v1/query/execute', async route => {
+    if (queryUrl(route.request()).pathname !== '/api/v1/query') return route.fallback()
+    const query = queryBody(route.request())
+    pages.push(query)
+    if (pages.length === 2) return route.fulfill({ status: 503 })
+    const rows = Array.from({ length: query.cursor ? 1 : 500 }, (_, index) => ({
+      trace_id: 'trace', span_id: String(query.cursor ? 501 : index), timestamp: Date.now() - index,
+      event_names: ['log'], event_timestamps: [], event_attributes: ['{}'],
+    }))
+    const data = { rows, next_cursor: query.cursor ? null : 'older' }
+    return route.fulfill({ contentType: 'application/json', body: queryReply(route, data) })
+  })
+  await page.goto('/services/payments?tab=logs')
+  const logs = page.locator('.svc-tab-logs')
+  await logs.locator('.slt-load-more').scrollIntoViewIfNeeded()
+  await expect(logs.getByRole('alert')).toContainText('Could not load older logs')
+  await logs.getByRole('button', { name: 'Retry' }).click()
+  await expect(logs.locator('.slt-log-end')).toContainText('501 logs')
+  expect(pages.map(p => p.cursor)).toEqual([undefined, 'older', 'older'])
+  expect(pages[0].filters).toContainEqual({ field: 'event_names', op: '!=', value: '[]' })
+  for (const request of pages.slice(1)) {
+    expect(request.time_range).toEqual(pages[0].time_range)
+    expect(request.filters).toEqual(pages[0].filters)
+  }
+})
+
 test('service logs load without Overview and reuse it after opening it once', async ({ page }) => {
   const calls: string[] = []
   page.on('request', request => calls.push(queryUrl(request).pathname))

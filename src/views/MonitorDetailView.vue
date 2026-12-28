@@ -75,15 +75,15 @@ function setLookback(secs: number) {
 onMounted(async () => {
   loading.value = true
   try {
-    const [monRes, evRes] = await Promise.all([
-      api.getMonitor(props.id),
-      api.listMonitorEvents(props.id),
-    ])
-    monitor.value = monRes.monitor
-    events.value = evRes.events
-
-    // Fetch preview for the live graph
-    await loadPreview()
+    const detail = await api.getMonitor(props.id)
+    monitor.value = detail.monitor
+    events.value = detail.events ?? []
+    const previewRequest = loadPreview()
+    // A full embedded page may have older events beyond the first 20.
+    if (!detail.events || detail.events.length >= 20) {
+      events.value = (await api.listMonitorEvents(props.id)).events
+    }
+    await previewRequest
   } catch { /* error in api.error */ }
   finally { loading.value = false }
 })

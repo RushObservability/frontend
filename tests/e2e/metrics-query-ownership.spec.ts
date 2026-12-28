@@ -45,6 +45,27 @@ test('metric cards defer label hints until the query editor opens', async ({ pag
   expect(labels).toBe(1)
 })
 
+test('Explore defers a restored query and runs only the selected card on return', async ({ page }) => {
+  const { requests } = await stub(page)
+  await page.route('**/prom/api/v1/label/__name__/values', route =>
+    route.fulfill({ json: { status: 'success', data: ['cpu'] } }))
+  await page.goto('/metrics-browser?mode=explore&q=requests_total&tab=table')
+  await expect(page.locator('[data-metric="cpu"]')).toBeVisible()
+  await page.locator('.tp-trigger').click()
+  await page.locator('.tp-preset').filter({ hasText: '3h' }).first().click()
+  await expect(page).toHaveURL(/t=180/)
+  expect(requests).toHaveLength(0)
+  await page.getByRole('button', { name: 'Query', exact: true }).click()
+  await expect.poll(() => requests.map(r => r.searchParams.get('query'))).toEqual(['requests_total'])
+  await page.locator('.mode-btn', { hasText: 'Explore' }).click()
+  await page.locator('.tp-trigger').click()
+  await page.locator('.tp-preset').filter({ hasText: '5m' }).first().click()
+  await expect(page).toHaveURL(/t=5(?:&|$)/)
+  await page.locator('[data-metric="cpu"] .select-btn').click()
+  await expect(page).toHaveURL(/q=cpu/)
+  expect(requests.map(r => r.searchParams.get('query'))).toEqual(['requests_total', 'cpu'])
+})
+
 async function startOldQuery(page: Page, state: Awaited<ReturnType<typeof stub>>) {
   await page.goto('/metrics-browser')
   const editor = page.getByRole('combobox', { name: 'Query expression' })

@@ -16,7 +16,7 @@ import { provideChartHover } from '../composables/useChartHover'
 import type { TimeSeriesPanelSeries } from '../components/panels'
 import type { TimeDomain, ServiceGraph, GraphNode, GraphEdge, TimeseriesBucket, RushEvent, Filter, Funnel, FunnelResult, FunnelStep, DeployMarker, ServiceSignals, ServiceOverview, EndpointRow, ErrorGroup } from '../types'
 import { applyTimeRangeOverride, useTimeRangePreference } from '../composables/useTimeRangePreference'
-import { serviceQueryInterval, serviceQueryBucketSeconds } from '../lib/serviceQuery'
+import { hasSpanEvents, serviceQueryInterval, serviceQueryBucketSeconds } from '../lib/serviceQuery'
 import { parseUtcTimestamp } from '../lib/utcTimestamp'
 
 const route = useRoute()
@@ -136,8 +136,8 @@ const logTraces = shallowRef<RushEvent[]>([])
 const logsSeen = ref(false)
 const logsLoading = ref(false)
 const logsLoadingMore = ref(false)
+const logsFailed = ref(false)
 const logNextCursor = ref<string | null>(null)
-// Source spans fetched for the log console, counting the ones without events.
 const logSpansScanned = ref(0)
 let logsGeneration = 0
 const funnelsSeen = ref(false)
@@ -306,14 +306,16 @@ async function loadTraces() {
 // The log console gets five times the source-event depth of the Spans tab.
 // This stays below the query API's 1,000-row cap and remains lazy/non-critical.
 const LOG_SOURCE_PAGE_SIZE = 500
-// Infinite scroll stops here. Most spans carry no events, so a sparse page
-// leaves the sentinel in view and the next page would load straight away.
+// Bound the number of event-bearing spans kept in memory.
 const MAX_LOG_SOURCE_SPANS = 5_000
 const logsCapped = computed(() => !!logNextCursor.value && logSpansScanned.value >= MAX_LOG_SOURCE_SPANS)
 
 async function loadLogTraces(append = false) {
   if (append && (activeTab.value !== 'logs' || !logNextCursor.value || logsLoadingMore.value)) return
-  // A fresh load supersedes every request of the previous window, appends included.
+  // Cursors are bound to the exact window used for the first page.
+  const timeRange = overviewWindow.value
+  if (!timeRange) return
+  logsFailed.value = false
   const generation = append ? logsGeneration : ++logsGeneration
   logsSeen.value = true
   if (append) logsLoadingMore.value = true
@@ -323,11 +325,10 @@ async function loadLogTraces(append = false) {
     logNextCursor.value = null
     logSpansScanned.value = 0
   }
-  const { from, to } = windowRange()
   try {
     const res = await api.queryEvents({
-      time_range: { from, to },
-      filters: svcFilters(),
+      time_range: timeRange,
+      filters: [...svcFilters(), hasSpanEvents],
       limit: LOG_SOURCE_PAGE_SIZE,
       ...(append && logNextCursor.value ? { cursor: logNextCursor.value } : {}),
     })
@@ -346,14 +347,8 @@ async function loadLogTraces(append = false) {
     logNextCursor.value = res.rows.length === LOG_SOURCE_PAGE_SIZE ? (res.next_cursor ?? null) : null
   } catch {
     if (generation !== logsGeneration) return
-    if (append) {
-      // Stop auto-retry loops while the sentinel remains visible. Refreshing or
-      // changing the time window starts a fresh cursor chain.
-      logNextCursor.value = null
-    } else {
-      logTraces.value = []
-      logNextCursor.value = null
-    }
+    logsFailed.value = true
+    if (!append) logTraces.value = []
   } finally {
     if (generation === logsGeneration) {
       if (append) logsLoadingMore.value = false
@@ -1673,7 +1668,8 @@ function sfTotalLoss(steps: FunnelResult['steps']): number {
             :has-more="!!logNextCursor && !logsCapped"
             :capped="logsCapped"
             :loading-more="logsLoadingMore"
-            @load-more="loadLogTraces(true)"
+            :load-failed="logsFailed"
+            @load-more="loadLogTraces(!!logNextCursor)"
             @click-span="(span) => router.push(`/trace/${span.trace_id}`)"
             @click-trace="(traceId) => router.push(`/trace/${traceId}`)"
           />

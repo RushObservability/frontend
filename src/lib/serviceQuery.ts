@@ -1,3 +1,6 @@
+// The spans API compares array columns using their string representation.
+export const hasSpanEvents = { field: 'event_names', op: '!=', value: '[]' } as const
+
 /** Use only intervals supported by the versioned spans query contract. */
 export function serviceQueryInterval(minutes: number): '1m' | '5m' | '15m' | '1h' {
   if (minutes <= 60) return '1m'

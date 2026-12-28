@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, watch, onBeforeUnmount } from 'vue'
 import { useApi } from '../composables/useApi'
+import { hasSpanEvents } from '../lib/serviceQuery'
 import { parseSearchComparison } from '../lib/searchComparison'
 import DataTable, { type DataTableColumn } from './DataTable.vue'
 import type { RushEvent, Filter } from '../types'
@@ -15,6 +16,7 @@ const props = withDefaults(defineProps<{
   resultLimit?: number
   hasMore?: boolean
   loadingMore?: boolean
+  loadFailed?: boolean
   // The parent stopped paging before the end of the time window.
   capped?: boolean
   // When set, pins the view to spans or logs and hides the internal toggle —
@@ -240,6 +242,7 @@ async function runSearch() {
     { field: 'service_name', op: '=', value: props.serviceName },
     ...searchFilters.value,
   ]
+  if (mode.value === 'logs') filters.push(hasSpanEvents)
 
   try {
     const data = await api.queryEvents({
@@ -620,6 +623,7 @@ onBeforeUnmount(() => loadMoreObserver?.disconnect())
         <span v-if="logCounts.debug" class="dist-debug" :style="{ width: logShare(logCounts.debug) }" :title="`${logCounts.debug} debug`" />
       </div>
       <DataTable
+        v-if="!loadFailed || searchActive || logs.length"
         class="slt-data-table"
         bare
         :columns="logTableColumns"
@@ -671,7 +675,11 @@ onBeforeUnmount(() => loadMoreObserver?.disconnect())
           </div>
         </template>
       </DataTable>
-      <template v-if="logs.length">
+      <div v-if="!searchActive && loadFailed" class="slt-load-more" role="alert">
+        Could not load {{ hasMore ? 'older logs' : 'logs' }}.
+        <button @click="emit('load-more')">Retry</button>
+      </div>
+      <template v-else-if="logs.length">
         <div
           v-if="!searchActive && (hasMore || loadingMore)"
           ref="loadMoreRef"

@@ -18,7 +18,7 @@ function firing(query: MonitorEvidenceQuery, groupBy: string[] = [], groupKey = 
   }
 }
 
-async function stub(page: Page, event: MonitorEvent) {
+async function stub(page: Page, event: MonitorEvent, extraEvents = 0) {
   const oldEvidence = event.evidence!
   const monitor = {
     id: 'checkout', name: 'Checkout error rate', type: 'apm', state: 'ok', tags: [],
@@ -34,6 +34,8 @@ async function stub(page: Page, event: MonitorEvent) {
     },
   }
   const events = [newer, event, { ...event, id: 'legacy', created_at: '2026-11-22 08:55:00', evidence: undefined }]
+  for (let i = 0; i < extraEvents; i++) events.unshift({ ...newer, id: String(i) })
+  const history: URL[] = []
   const explore: ReturnType<typeof queryBody>[] = []
   const metrics: URL[] = []
   await page.route('**/api/v1/**', async route => {
@@ -41,8 +43,11 @@ async function stub(page: Page, event: MonitorEvent) {
     let data: unknown = { services: [], views: [], buckets: [], groups: [], keys: [] }
     if (url.pathname === '/api/v1/auth/me') data = { user: { id: 'tester', username: 'tester', role: 'admin' } }
     if (url.pathname === '/api/v1/tenants') data = { tenants: [{ id: 'default', name: 'default', enabled: true }] }
-    if (url.pathname === '/api/v1/monitors/checkout') data = { monitor, events }
-    if (url.pathname === '/api/v1/monitors/checkout/events') data = { events }
+    if (url.pathname === '/api/v1/monitors/checkout') data = { monitor, events: events.slice(0, 20) }
+    if (url.pathname === '/api/v1/monitors/checkout/events') {
+      history.push(url)
+      data = { events }
+    }
     if (url.pathname === '/api/v1/monitors/preview') data = { current_value: null, timeseries: [] }
     if (url.pathname === '/api/v1/explore/search') {
       const request = queryBody(route.request())
@@ -62,17 +67,26 @@ async function stub(page: Page, event: MonitorEvent) {
     }
     await route.fulfill({ contentType: 'application/json', body: queryReply(route, data) })
   })
-  return { explore, metrics }
+  return { explore, metrics, history }
 }
 
 test.use({ timezoneId: 'UTC' })
 
+test('a full embedded history still loads older alert evidence', async ({ page }) => {
+  const event = firing({ kind: 'apm', service: 'checkout', endpoint_filter: '', metric: 'error_rate' })
+  const { history } = await stub(page, event, 20)
+  await page.goto('/alerts/checkout?event=old-event')
+  await expect(page.getByRole('region', { name: 'Saved evaluation evidence' })).toContainText('8.2%')
+  expect(history).toHaveLength(1)
+})
+
 test('an earlier firing keeps its threshold, version, and span filters after a rule edit', async ({ page }) => {
   const event = firing({ kind: 'apm', service: 'checkout-*', endpoint_filter: '/checkout/*', metric: 'error_rate' })
-  const { explore } = await stub(page, event)
+  const { explore, history } = await stub(page, event)
   await page.goto('/alerts/checkout')
   const old = page.getByRole('button', { name: 'Evidence for Nov 22, 09:14:00' })
   await old.focus()
+  expect(history).toHaveLength(0)
   await old.press('Enter')
   const evidence = page.getByRole('region', { name: 'Saved evaluation evidence' })
   await expect(evidence).toContainText('8.2%')

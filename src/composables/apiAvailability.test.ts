@@ -40,6 +40,21 @@ describe('API availability', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it('defers routine probes during live queries but still confirms failures', async () => {
+    monitor.start(Promise.resolve(true))
+    for (let tick = 0; tick < 4; tick++) {
+      await vi.advanceTimersByTimeAsync(10_000)
+      monitor.noteQuerySuccess()
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+    fetchMock.mockImplementation(async () => new Response('', { status: 503 }))
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    monitor.noteQuerySuccess()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(monitor.open.value).toBe(true)
+  })
+
   it('probes independently if the initial session lookup stalls', async () => {
     monitor.start(new Promise<boolean>(() => {}))
     await vi.advanceTimersByTimeAsync(4_000)
