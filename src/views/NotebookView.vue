@@ -21,6 +21,7 @@ const loadError = ref<string | null>(null)
 const conflict = ref(false)
 const saveError = ref<string | null>(null)
 const now = ref(new Date())
+const refreshVersion = ref(0)
 const run = createLimiter(4)
 
 const ADD_TYPES: Array<{ type: NotebookCellType; label: string }> = [
@@ -253,7 +254,7 @@ async function removeCell(cell: NotebookCell) {
           </div>
         </div>
         <div class="nb-header-actions">
-          <button type="button" class="nb-btn" title="Re-run every cell" @click="now = new Date()">Refresh</button>
+          <button type="button" class="nb-btn" title="Re-run every cell" @click="now = new Date(); refreshVersion++">Refresh</button>
           <button v-if="canWrite" type="button" class="nb-btn" @click="toggleStatus">{{ notebook.status === 'open' ? 'Mark resolved' : 'Reopen' }}</button>
           <button v-if="canDelete" type="button" class="nb-btn nb-btn--danger" @click="deleteNotebook">Delete</button>
         </div>
@@ -285,6 +286,7 @@ async function removeCell(cell: NotebookCell) {
             :cell="cell"
             :notebook="notebook"
             :now="now"
+            :refresh-version="refreshVersion"
             :can-write="canWrite"
             :is-first="index === 0"
             :is-last="index === cells.length - 1"

@@ -20,8 +20,8 @@ type CellPatch = Partial<Pick<NotebookCell, 'title' | 'body' | 'query_config' | 
 const props = defineProps<{
   cell: NotebookCell
   notebook: Notebook
-  /** Bumped by the notebook to re-run every query cell. */
   now: Date
+  refreshVersion: number
   canWrite: boolean
   isFirst: boolean
   isLast: boolean
@@ -159,7 +159,13 @@ async function load() {
 }
 
 watch(
-  () => [range.value.from, range.value.to, JSON.stringify(props.cell.query_config), props.cell.display_config.widget_type],
+  [
+    () => range.value.from, () => range.value.to,
+    () => JSON.stringify(props.cell.query_config),
+    () => props.cell.display_config.widget_type,
+    () => JSON.stringify(props.cell.display_config.variables),
+    () => props.refreshVersion,
+  ],
   () => { void load() },
   { immediate: true },
 )

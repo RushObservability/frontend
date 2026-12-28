@@ -79,3 +79,20 @@ test('keeps event counts without retrying a rejected time range per app', async 
   await expect(page.locator('.sv-vital-empty')).toHaveCount(10)
   expect(requests).toBe(1)
 })
+
+test('analytics waits for the new window before requesting page endpoints', async ({ page }) => {
+  const pages: string[] = []
+  let vitalsRequests = 0
+  await page.route('**/api/v1/rum/vitals', route => route.fulfill({
+    json: { vitals: [{ PagePath: ++vitalsRequests === 1 ? '/old' : '/new', VitalName: 'LCP', p75: 123 }] },
+  }))
+  await page.route('**/api/v1/rum/page-backend', route => {
+    pages.push(route.request().postDataJSON().page_path)
+    return route.fulfill({ json: { endpoints: [] } })
+  })
+  await page.goto('/rum/shop/analytics')
+  await expect.poll(() => pages).toEqual(['/old'])
+  await page.locator('.tp-trigger').click()
+  await page.locator('.tp-preset').filter({ hasText: '3h' }).first().click()
+  await expect.poll(() => pages).toEqual(['/old', '/new'])
+})

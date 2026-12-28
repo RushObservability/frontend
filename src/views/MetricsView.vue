@@ -323,9 +323,9 @@ function createAlertFromSeries(metric: Record<string, string>) {
 
 function handleExploreSelect(_metric: string, queryStr: string) {
   query.value = queryStr
+  queryDeferred = true
   viewMode.value = 'query'
   activeTab.value = 'graph'
-  nextTick(() => executeQuery())
 }
 
 function insertMetric(name: string) {
@@ -574,6 +574,7 @@ function clearAlertSeries() {
 }
 
 let initializingTimeRange = true
+let queryDeferred = false
 onMounted(async () => {
   labelCache.clear()
   const validRange = restoreFromUrl()
@@ -582,22 +583,31 @@ onMounted(async () => {
   loadLabelHints()
   await nextTick()
   initializingTimeRange = false
-  if (validRange && query.value.trim()) executeQuery()
+  if (validRange && query.value.trim()) {
+    if (viewMode.value === 'query') executeQuery()
+    else queryDeferred = true
+  }
 })
 
-// Re-execute on tab or time range change if we have a query
-watch([activeTab, selectedPreset, customRange], () => {
+// Coalesce a card selection, tab change and return to the editor into one execution.
+watch([viewMode, activeTab, selectedPreset, customRange], ([mode], [previousMode]) => {
   if (initializingTimeRange) return
-  if ((hasResults.value || executing.value) && query.value.trim()) {
+  if (mode !== previousMode) {
+    loadLabelHints()
+    if (mode === 'explore' && executing.value) {
+      cancelQuery()
+      executing.value = false
+      queryDeferred = true
+    }
+  } else if ((hasResults.value || executing.value) && query.value.trim()) {
+    queryDeferred = true
+  }
+  if (mode === 'query' && queryDeferred) {
+    queryDeferred = false
     executeQuery()
   } else {
     syncUrlState()
   }
-})
-
-watch(viewMode, () => {
-  loadLabelHints()
-  syncUrlState()
 })
 </script>
 

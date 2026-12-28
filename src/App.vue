@@ -12,14 +12,13 @@ import { removeLegacyStorageKey, storageUserId, userScopedStorageKey } from './c
 import AppNavigation from './components/AppNavigation.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import ApiUnavailableDialog from './components/ApiUnavailableDialog.vue'
-import { createApiAvailabilityMonitor } from './composables/apiAvailability'
+import { apiAvailability } from './composables/apiAvailability'
 import { visibleNavigationGroups } from './navigation'
 import { defaultTheme } from './config'
 import { isDashboardTv } from './composables/useDashboardTv'
 
 const route = useRoute()
 const router = useRouter()
-const apiAvailability = createApiAvailabilityMonitor()
 onBeforeUnmount(apiAvailability.stop)
 const {
   user,

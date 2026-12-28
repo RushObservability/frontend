@@ -120,6 +120,10 @@ watch(() => [...selected], (now, before) => {
   })
 })
 
+// A new window can drop the selected page. Wait for vitals to confirm its replacement.
+const backendWindow = computed(() => JSON.stringify([activeTenant.value, props.appName, timeRange.value]))
+const vitalsWindow = ref('')
+
 watch([requestKey, percentile], () => {
   const key = `${requestKey.value}:${percentile.value}`
   vitalsFailed.value = false
@@ -128,17 +132,18 @@ watch([requestKey, percentile], () => {
       if (key !== `${requestKey.value}:${percentile.value}`) return
       pageVitals.value = pivotPageVitals(res.vitals ?? [])
       if (!pageVitals.value.some(row => row.page === selectedPage.value)) selectedPage.value = pageVitals.value[0]?.page ?? ''
+      vitalsWindow.value = backendWindow.value
     })
     .catch(() => { if (key === `${requestKey.value}:${percentile.value}`) vitalsFailed.value = true })
 }, { immediate: true })
 
-watch([selectedPage, () => timeRange.value, activeTenant], async ([page], _old, onCleanup) => {
+watch([selectedPage, backendWindow, vitalsWindow], async ([page, requested, confirmed], _old, onCleanup) => {
   let current = true
   onCleanup(() => { current = false })
   endpoints.value = []
   endpointsFailed.value = false
-  if (!page) return
-  endpointsLoading.value = true
+  endpointsLoading.value = !!page && requested === confirmed
+  if (!endpointsLoading.value) return
   try {
     const res = await api.rumPageBackend({ app_name: props.appName, page_path: page, time_range: timeRange.value })
     if (current) endpoints.value = res.endpoints ?? []
@@ -283,7 +288,7 @@ watch([selectedPage, () => timeRange.value, activeTenant], async ([page], _old, 
             </tbody>
           </DataTable>
           <EmptyState
-            v-if="selectedPage && !endpointsFailed && !endpointsLoading && !endpoints.length"
+            v-if="selectedPage && backendWindow === vitalsWindow && !endpointsFailed && !endpointsLoading && !endpoints.length"
             title="No traced backend calls from this page"
             description="Set propagateTraces.origins in the SDK so fetch and XHR calls carry trace context to your backend."
             compact

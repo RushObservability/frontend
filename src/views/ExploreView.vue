@@ -3,6 +3,7 @@ import { ref, shallowRef, triggerRef, computed, onMounted, watch, nextTick, onUn
 import { parseSearchComparison } from '../lib/searchComparison'
 import { useRouter, useRoute } from 'vue-router'
 import { useApi } from '../composables/useApi'
+import { apiAvailability } from '../composables/apiAvailability'
 import { relatedProfileLocation } from '../lib/profiles'
 import { useFeatures } from '../composables/useFeatures'
 import type { RushEvent, Filter, CountBucket, QueryFilter, GroupResult, SavedQuery, TimeseriesBucket, LatencyHeatmapCell, TraceResponse, LogRecord, BubbleUpResponse, ExploreCountKind, ExploreSearchRequest, ExploreSearchResponse, NotebookCellDraft } from '../types'
@@ -408,6 +409,7 @@ async function livePoll({ signal }: PollingRunContext) {
       include_summary: true,
     }, signal)
     if (signal.aborted) return
+    apiAvailability.noteQuerySuccess()
 
     if (!isLogs) {
       const spanRows = response.rows as RushEvent[]

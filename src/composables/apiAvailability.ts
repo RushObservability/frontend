@@ -41,6 +41,17 @@ export function createApiAvailabilityMonitor() {
     if (active && !offline.value) timer = setTimeout(() => { void check() }, delay)
   }
 
+  function healthyDelay() {
+    return lastSuccess - lastActivity >= IDLE_INTERVAL_MS ? IDLE_INTERVAL_MS : HEALTHY_INTERVAL_MS
+  }
+
+  function noteQuerySuccess() {
+    // Only postpone routine probes. Startup, failure confirmation and recovery stay independent.
+    if (!active || !lastSuccess || pending || failures || unavailable.value || offline.value) return
+    lastSuccess = Date.now()
+    schedule(healthyDelay())
+  }
+
   function check(): Promise<void> {
     if (!active) return Promise.resolve()
     if (pending) return pending
@@ -106,8 +117,7 @@ export function createApiAvailabilityMonitor() {
           firstFailureAt ??= started
           if (++failures >= 2) markUnavailable(reason)
         }
-        const healthyDelay = lastSuccess - lastActivity >= IDLE_INTERVAL_MS ? IDLE_INTERVAL_MS : HEALTHY_INTERVAL_MS
-        schedule(failures === 1 ? CONFIRM_DELAY_MS : unavailable.value ? RETRY_INTERVAL_MS : healthyDelay)
+        schedule(failures === 1 ? CONFIRM_DELAY_MS : unavailable.value ? RETRY_INTERVAL_MS : healthyDelay())
       }
     })
     return pending
@@ -175,6 +185,8 @@ export function createApiAvailabilityMonitor() {
     unavailable: readonly(unavailable), checking: readonly(checking), offline: readonly(offline),
     open: computed(() => unavailable.value && !dismissed.value),
     dismiss: () => { dismissed.value = true },
-    check, start, stop, noteActivity,
+    check, start, stop, noteActivity, noteQuerySuccess,
   }
 }
+
+export const apiAvailability = createApiAvailabilityMonitor()
