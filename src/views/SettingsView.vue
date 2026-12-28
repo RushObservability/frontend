@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useApi, type SessionTimeoutSettings } from '../composables/useApi'
+import { useApi, type PasswordPolicy, type PasswordPolicySettings, type SessionTimeoutSettings } from '../composables/useApi'
 import { useAuth } from '../composables/useAuth'
 import { useFeatures } from '../composables/useFeatures'
 import { useTenant } from '../composables/useTenant'
@@ -14,6 +14,8 @@ import MaintenanceWindows from '../components/MaintenanceWindows.vue'
 import RegexHelp from '../components/RegexHelp.vue'
 import SettingsNavigation from '../components/SettingsNavigation.vue'
 import LogViewsSettings from './settings/LogViewsSettings.vue'
+import PasswordRequirements from './settings/PasswordRequirements.vue'
+import { characterRules } from './settings/passwordPolicy'
 import MetricFirewallPreview from './settings/MetricFirewallPreview.vue'
 import { directoryRole, filterDirectoryUsers, type UserRole, type UserStatus } from './settings/userDirectory'
 import EmptyState from '../components/EmptyState.vue'
@@ -1797,6 +1799,12 @@ function userRoleLabel(user: User): string {
 const showUserForm = ref(false)
 const newUserUsername = ref('')
 const newUserPassword = ref('')
+const newUserRequirements = ref<InstanceType<typeof PasswordRequirements> | null>(null)
+const newUserError = ref('')
+watch(showUserForm, () => {
+  newUserPassword.value = ''
+  newUserError.value = ''
+})
 const newUserDisplayName = ref('')
 const newUserGroupIds = ref<string[]>([])
 const newUserAccountType = ref<'local' | 'sso'>('local')
@@ -1814,6 +1822,7 @@ function toggleNewUserGroup(gid: string) {
   if (idx >= 0) newUserGroupIds.value.splice(idx, 1)
   else newUserGroupIds.value.push(gid)
 }
+const changeRequirements = ref<InstanceType<typeof PasswordRequirements> | null>(null)
 const changePasswordUserId = ref<string | null>(null)
 const changePasswordValue = ref('')
 const changePasswordConfirm = ref('')
@@ -1832,7 +1841,7 @@ const changingOwnPassword = computed(() => changePasswordUserId.value === curren
 // Mirrors query-api: self-service changes and non-admin callers must re-enter the current password.
 const changePasswordNeedsCurrent = computed(() => changingOwnPassword.value || !isAdmin.value)
 const canSubmitPasswordChange = computed(() =>
-  !!changePasswordValue.value && !!changePasswordConfirm.value && !passwordMismatch.value
+  !!changeRequirements.value?.valid && !!changePasswordConfirm.value && !passwordMismatch.value
   && (!changePasswordNeedsCurrent.value || !!changePasswordCurrent.value)
 )
 
@@ -1850,6 +1859,47 @@ const authSessions = ref<AuthSession[]>([])
 const authSessionsLoading = ref(false)
 const authSessionsError = ref('')
 const revokingSessionId = ref('')
+
+const passwordSettings = ref<PasswordPolicySettings | null>(null)
+const passwordDraft = ref<PasswordPolicy | null>(null)
+const policyBusy = ref(false)
+const policyError = ref('')
+const policySaved = ref(false)
+const canSavePolicy = computed(() => {
+  const draft = passwordDraft.value
+  const settings = passwordSettings.value
+  return !policyBusy.value && !!draft && !!settings && Number.isInteger(draft.min_length)
+    && draft.min_length >= settings.min_length_floor && draft.min_length <= settings.min_length_ceiling
+    && (draft.min_length !== settings.policy.min_length || characterRules.some(({ key }) => draft[key] !== settings.policy[key]))
+})
+
+async function loadPasswordPolicy() {
+  policyBusy.value = true
+  policyError.value = ''
+  try {
+    passwordSettings.value = await api.getPasswordPolicy()
+    passwordDraft.value = { ...passwordSettings.value.policy }
+  } catch {
+    policyError.value = 'Could not load the password policy.'
+  } finally {
+    policyBusy.value = false
+  }
+}
+
+async function savePasswordPolicy() {
+  if (!canSavePolicy.value || !passwordDraft.value) return
+  policyBusy.value = true
+  policyError.value = ''
+  policySaved.value = false
+  try {
+    passwordSettings.value = await api.savePasswordPolicy(passwordDraft.value)
+    policySaved.value = true
+  } catch (error: any) {
+    policyError.value = error?.message || 'Could not save the password policy.'
+  } finally {
+    policyBusy.value = false
+  }
+}
 
 const sessionTimeout = ref<SessionTimeoutSettings | null>(null)
 const idleTimeoutMinutes = ref(120)
@@ -1936,8 +1986,9 @@ function authMethodLabel(session: AuthSession): string {
 
 async function createNewUser() {
   if (!newUserUsername.value.trim()) return
-  if (newUserAccountType.value === 'local' && !newUserPassword.value) return
+  if (newUserAccountType.value === 'local' && !newUserRequirements.value?.valid) return
   if (newUserAccountType.value === 'sso' && newUserGroupIds.value.length === 0) return
+  newUserError.value = ''
   try {
     await api.createUser({
       username: newUserUsername.value.trim(),
@@ -1957,7 +2008,10 @@ async function createNewUser() {
     userGroupDropdownOpen.value = false
     showUserForm.value = false
     await loadUsers()
-  } catch { /* error in api.error */ }
+  } catch (error: any) {
+    newUserError.value = error?.message || 'Could not create the user.'
+    if (error?.status === 400) newUserRequirements.value?.load()
+  }
 }
 
 async function removeUser(id: string) {
@@ -1996,6 +2050,7 @@ async function changePassword() {
     if (self) await useAuth().refreshSession(false)
   } catch (error: any) {
     changePasswordError.value = passwordChangeErrorMessage(error)
+    if (error?.status === 400) changeRequirements.value?.load()
   }
 }
 
@@ -2696,6 +2751,7 @@ onMounted(async () => {
   // Load once for admins; the Users tab's Refresh action reloads it on demand.
   if (isAdmin.value) loadAuthSessions()
   if (isAdmin.value) loadSessionTimeout()
+  if (isAdmin.value) loadPasswordPolicy()
   if (isAdmin.value && activeTab.value === 'performance') loadQueryLimits()
   loadFeatures()
   if (activeTab.value === 'config') loadRuntimeConfig()
@@ -5428,6 +5484,39 @@ function formatDate(ts: string): string {
         </div>
       </div>
 
+      <div v-if="isAdmin" class="section-card card password-policy-card">
+        <div class="card-header">
+          <div class="card-header-text">
+            <h2 class="card-title">Password policy</h2>
+            <p class="card-desc text-secondary">Applies to new and changed local passwords across all tenants. Existing passwords and SSO sign-ins stay unchanged.</p>
+          </div>
+        </div>
+        <form class="session-timeout-form" @submit.prevent="savePasswordPolicy" @input="policySaved = false">
+          <template v-if="passwordDraft && passwordSettings">
+            <div class="session-timeout-field">
+              <label class="form-label" for="password-minimum">Minimum length</label>
+              <input id="password-minimum" v-model.number="passwordDraft.min_length" type="number" required
+                :min="passwordSettings.min_length_floor" :max="passwordSettings.min_length_ceiling" :disabled="policyBusy"
+                class="form-input mono" aria-describedby="password-length-help" />
+              <p id="password-length-help" class="text-secondary fs-11">Choose {{ passwordSettings.min_length_floor }}–{{ passwordSettings.min_length_ceiling }} characters. Passwords can use up to {{ passwordSettings.max_bytes.toLocaleString('en-US') }} UTF-8 bytes. Common passwords and spaces alone are never allowed.</p>
+            </div>
+            <fieldset class="password-characters" :disabled="policyBusy">
+              <legend class="form-label">Require at least one of each selected type</legend>
+              <label v-for="rule in characterRules" :key="rule.key" class="checkbox-label">
+                <input v-model="passwordDraft[rule.key]" type="checkbox" />{{ rule.label }}
+              </label>
+            </fieldset>
+          </template>
+          <div class="session-timeout-actions">
+            <button v-if="passwordDraft" type="submit" class="btn btn-primary" :disabled="!canSavePolicy">{{ policyBusy ? 'Saving…' : 'Save password policy' }}</button>
+            <button v-else-if="!policyBusy" type="button" class="action-btn" @click="loadPasswordPolicy">Retry</button>
+            <span v-else class="text-secondary fs-11" role="status">Loading password policy…</span>
+            <span v-if="policySaved" class="text-secondary fs-11" role="status">Password policy saved.</span>
+            <span v-if="policyError" class="field-error" role="alert">{{ policyError }}</span>
+          </div>
+        </form>
+      </div>
+
       <div v-if="isAdmin" class="section-card card session-timeout-card">
         <div class="card-header">
           <div class="card-header-text">
@@ -5961,13 +6050,13 @@ function formatDate(ts: string): string {
     <Teleport to="body">
       <Transition name="modal">
         <div v-if="changePasswordUserId" class="delete-modal-overlay" @click.self="openChangePassword(null)">
-          <div class="delete-modal">
+          <div class="delete-modal password-modal" role="dialog" aria-modal="true" aria-labelledby="change-password-title">
             <div class="delete-modal-icon icon-amber">
               <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
                 <rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
               </svg>
             </div>
-            <div class="delete-modal-title">Change password</div>
+            <div id="change-password-title" class="delete-modal-title">Change password</div>
             <div class="delete-modal-desc">
               Set a new password for <strong class="mono">{{ changePasswordUsername }}</strong>.
             </div>
@@ -5990,7 +6079,9 @@ function formatDate(ts: string): string {
                 class="form-input mono"
                 placeholder="New password"
                 aria-label="New password"
+                aria-describedby="change-password-requirements"
               />
+              <PasswordRequirements id="change-password-requirements" ref="changeRequirements" :password="changePasswordValue" />
               <input
                 v-model="changePasswordConfirm"
                 type="password"
@@ -6059,6 +6150,7 @@ function formatDate(ts: string): string {
               </button>
             </div>
             <div class="group-drawer-body">
+              <div v-if="newUserError" class="field-error" role="alert">{{ newUserError }}</div>
               <div v-if="ssoProvider.enabled" class="form-group-inline">
                 <label class="form-label">Account type</label>
                 <select v-model="newUserAccountType" class="form-input">
@@ -6080,15 +6172,18 @@ function formatDate(ts: string): string {
                 />
               </div>
               <div v-if="newUserAccountType === 'local'" class="form-group-inline mt-3">
-                <label class="form-label">Password</label>
+                <label class="form-label" for="new-user-password">Password</label>
                 <input
+                  id="new-user-password"
                   v-model="newUserPassword"
+                  aria-describedby="new-user-requirements"
                   type="password"
                   autocomplete="new-password"
                   maxlength="1024"
                   class="form-input mono"
                   placeholder="Password"
                 />
+                <PasswordRequirements id="new-user-requirements" ref="newUserRequirements" :password="newUserPassword" />
               </div>
               <div class="form-group-inline mt-3">
                 <label class="form-label">Display Name</label>
@@ -6123,7 +6218,7 @@ function formatDate(ts: string): string {
               <button
                 class="btn btn-primary"
                 @click="createNewUser"
-                :disabled="!newUserUsername.trim() || (newUserAccountType === 'local' ? !newUserPassword : newUserGroupIds.length === 0)"
+                :disabled="!newUserUsername.trim() || (newUserAccountType === 'local' ? !newUserRequirements?.valid : newUserGroupIds.length === 0)"
               >
                 Create User
               </button>

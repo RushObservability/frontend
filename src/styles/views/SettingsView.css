@@ -1017,6 +1017,17 @@ select.form-input { padding-right: 32px; }
 .user-directory-page-size { display: flex; align-items: center; gap: 8px; }
 .user-directory-page-size .form-input { width: 76px; }
 .session-inventory-card { margin-top: var(--sp-2); }
+.password-characters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-4);
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.password-characters legend { padding: 0; margin-bottom: var(--sp-2); }
+.password-modal { max-height: 90dvh; overflow-y: auto; }
 .session-timeout-form { display: grid; gap: var(--sp-3); padding: var(--sp-4); }
 .session-timeout-field { display: grid; gap: var(--sp-2); }
 .session-timeout-field .form-input { width: 180px; max-width: 100%; }
