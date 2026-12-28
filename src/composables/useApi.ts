@@ -51,9 +51,8 @@ import type {
   ServiceGraph,
   ServiceTagBreakdown,
   ServiceTagDimension,
-  ServiceTimeBreakdown,
-  ServiceTimeBreakdownTimeseries,
-  LatencyHistogram,
+  ServiceSignals,
+  ServiceOverview,
   EndpointsResponse,
   ServiceErrorsResponse,
   PromVectorResponse,
@@ -884,23 +883,13 @@ export function useApi() {
     return await request(`/services/tag-breakdown?${qs}`, { signal })
   }
 
-  async function serviceTimeBreakdown(service: string, minutes?: number): Promise<ServiceTimeBreakdown> {
-    const qs = new URLSearchParams({ service })
-    if (minutes) qs.set('minutes', String(minutes))
-    return await request(`/services/time-breakdown?${qs.toString()}`)
+  async function serviceSignals(service: string): Promise<ServiceSignals> {
+    return await request(`/services/signals?${new URLSearchParams({ service })}`)
   }
 
-  async function serviceTimeBreakdownTimeseries(service: string, minutes?: number, interval?: string): Promise<ServiceTimeBreakdownTimeseries> {
-    const qs = new URLSearchParams({ service })
-    if (minutes) qs.set('minutes', String(minutes))
-    if (interval) qs.set('interval', interval)
-    return await request(`/services/time-breakdown/timeseries?${qs.toString()}`)
-  }
-
-  async function serviceLatencyHistogram(service: string, minutes?: number): Promise<LatencyHistogram> {
-    const qs = new URLSearchParams({ service })
-    if (minutes) qs.set('minutes', String(minutes))
-    return await request(`/services/latency-histogram?${qs.toString()}`)
+  async function serviceOverview(service: string, minutes: number, interval: string, signal: AbortSignal): Promise<ServiceOverview> {
+    const qs = new URLSearchParams({ service, minutes: String(minutes), interval })
+    return await request(`/services/overview?${qs}`, { signal })
   }
 
   async function serviceEndpoints(service: string, minutes?: number, mode?: string): Promise<EndpointsResponse> {
@@ -2400,7 +2389,7 @@ export function useApi() {
     getPasswordPolicy, savePasswordPolicy,
     login, logout, getMe, listAuthSessions, revokeAuthSession, getSessionTimeoutSettings, saveSessionTimeoutSettings,
     getAuditEvents, verifyAuditChain,
-    getTrace, queryEvents, queryExplore, queryCount, queryTimeseries, openInvestigationStream, getServices, serviceGraph, serviceTagBreakdown, serviceTimeBreakdown, serviceTimeBreakdownTimeseries, serviceLatencyHistogram, serviceEndpoints, serviceErrors, suggestValues, queryGroup,
+    getTrace, queryEvents, queryExplore, queryCount, queryTimeseries, openInvestigationStream, getServices, serviceGraph, serviceTagBreakdown, serviceSignals, serviceOverview, serviceEndpoints, serviceErrors, suggestValues, queryGroup,
     queryLogs, getLogDetail, getLogContext, countLogs, groupLogs, logPatterns, scatterPoints, getLogHistogram, getLogViews, saveLogViews, suggestLogValues,
     listSavedQueries, getSavedQuery, createSavedQuery, updateSavedQuery, deleteSavedQuery,
     listNotebooks, getNotebook, createNotebook, updateNotebook, deleteNotebook,

@@ -18,6 +18,8 @@ describe('tenant-aware API transport', () => {
   it('scopes service-detail query and stream requests to the active tenant', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ version: 'v1', signal: 'spans', operation: 'timeseries', data: { buckets: [], grouped: false } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response('{}'))
+      .mockResolvedValueOnce(new Response('{}'))
       .mockResolvedValueOnce(new Response('data: [DONE]\n\n', { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
 
@@ -30,6 +32,10 @@ describe('tenant-aware API transport', () => {
       time_range: { from: '2026-01-01T00:00:00Z', to: '2026-01-01T01:00:00Z' },
       filters: [{ field: 'service_name', op: '=', value: 'articles' }],
     })
+    await api.serviceSignals('orders & returns')
+    await api.serviceOverview('orders & returns', 180, '5m', new AbortController().signal)
+    expect(fetchMock.mock.calls[1]![0]).toBe('/api/v1/services/signals?service=orders+%26+returns')
+    expect(fetchMock.mock.calls[2]![0]).toBe('/api/v1/services/overview?service=orders+%26+returns&minutes=180&interval=5m')
     await api.openInvestigationStream({ question: 'What changed?' })
 
     for (const [, init] of fetchMock.mock.calls) {

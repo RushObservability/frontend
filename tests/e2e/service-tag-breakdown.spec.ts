@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { queryUrl, queryBody, queryReply } from './query-contract'
+import { serviceDetail } from './service-detail'
 import type { ServiceTagGroup } from '../../src/types'
 
 test('tag breakdown opens the matching traces with the original window', async ({ page }) => {
@@ -13,6 +14,8 @@ test('tag breakdown opens the matching traces with the original window', async (
     if (path === '/api/v1/auth/me') data = { user: { id: 'reader', username: 'reader', role: 'admin' } }
     if (path === '/api/v1/tenants') data = { tenants: [{ id: 'default', name: 'default', enabled: true }] }
     if (path === '/api/v1/suggest/service_name') data = ['payments']
+    if (path === '/api/v1/services/signals') data = serviceDetail().signals
+    if (path === '/api/v1/services/overview') data = serviceDetail().overview
     if (path === '/api/v1/services/tag-breakdown') {
       breakdowns.push(url)
       const from = Date.parse(url.searchParams.get('from')!)

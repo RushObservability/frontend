@@ -1,10 +1,13 @@
 import { test, expect, type Page } from '@playwright/test'
 import { queryUrl, queryBody, queryReply } from './query-contract'
+import { serviceDetail } from './service-detail'
 
 async function stub(page: Page, chartBuckets = 1) {
-  const state = { failSeries: false, failGraph: false, intervals: [] as string[] }
+  const state = { ...serviceDetail(), failSeries: false, failGraph: false, intervals: [] as string[], reads: [] as URL[] }
   await page.route('**/api/v1/**', async route => {
-    const path = queryUrl(route.request()).pathname
+    const url = queryUrl(route.request())
+    const path = url.pathname
+    state.reads.push(url)
     let body: unknown = { services: [], nodes: [], edges: [], deploys: [], monitors: [], slos: [], rules: [], endpoints: [], groups: [], funnels: [], views: [], values: [], suggestions: ['payments'] }
     if (path === '/api/v1/auth/me') body = { user: { id: 'service-reader', username: 'reader', role: 'admin' } }
     if (path === '/api/v1/tenants') body = { tenants: [{ id: 'default', name: 'default', enabled: true }] }
@@ -35,8 +38,8 @@ async function stub(page: Page, chartBuckets = 1) {
       }).filter((_, index) => index < 17 || index > 19)
       body = { buckets }
     }
-    if (path === '/api/v1/services/latency-histogram') body = { buckets: [], total: 120, p50_ms: 40, p95_ms: 80, p99_ms: 100 }
-    if (path === '/api/v1/services/time-breakdown/timeseries') body = { buckets: [], databases: [], interval: '1m', bucket_secs: 60 }
+    if (path === '/api/v1/services/signals') body = state.signals
+    if (path === '/api/v1/services/overview') body = state.overview
     await route.fulfill({ contentType: 'application/json', body: queryReply(route, body) })
   })
   return state
@@ -50,7 +53,7 @@ test('service logs load without Overview and reuse it after opening it once', as
   await expect(page.locator('.health-badge')).toHaveText('degraded')
   await expect.poll(() => calls.includes('/api/v1/query')).toBe(true)
   expect(state.intervals).toHaveLength(1)
-  expect(calls.filter(path => path.startsWith('/api/v1/services/'))).toEqual([])
+  expect(calls.filter(path => path.startsWith('/api/v1/services/'))).toEqual(['/api/v1/services/signals'])
   const overview = page.getByRole('tab', { name: 'Overview' })
   await overview.click()
   await expect.poll(() => state.intervals.length).toBe(2)
@@ -58,6 +61,8 @@ test('service logs load without Overview and reuse it after opening it once', as
   await overview.click()
   await expect(page.locator('.svc-stats-row')).toBeVisible()
   expect(calls.filter(path => path === '/api/v1/services/graph')).toHaveLength(1)
+  expect(calls.filter(path => path === '/api/v1/services/overview')).toHaveLength(1)
+  expect(calls.filter(path => path === '/api/v1/services/signals')).toHaveLength(1)
   expect(calls.filter(path => path === '/api/v1/features')).toHaveLength(1)
 })
 
@@ -68,7 +73,10 @@ for (const [minutes, interval] of [[15, '1m'], [60, '1m'], [180, '5m'], [1440, '
     await expect(page.locator('.svc-stats-row')).toContainText('120')
     await expect(page.locator('.health-badge')).toHaveText('degraded')
     await expect(page.getByText('No service traffic was observed in this window.')).toHaveCount(0)
-    expect(state.intervals.length).toBeGreaterThan(0)
+    await expect(page.locator('.svc-evidence-name').first()).toHaveText('POST /pay')
+    const batches = state.reads.filter(url => url.pathname === '/api/v1/services/overview')
+    expect(batches.map(url => Object.fromEntries(url.searchParams))).toEqual([{ service: 'payments', minutes: String(minutes), interval }])
+    expect(state.intervals).toHaveLength(2)
     expect(state.intervals.every(value => value === interval)).toBe(true)
   })
 }
@@ -158,24 +166,83 @@ test('expanded service charts retain thin strokes and synchronize the selected w
   await expect(requests.locator('.ts-axis-label--bottom')).toHaveText(originalTicks)
 })
 
-test('service tabs reuse the briefing for matching modes only', async ({ page }) => {
-  await page.clock.install()
-  await stub(page)
-  const reads: string[] = []
-  page.on('request', request => {
-    const url = new URL(request.url())
-    if (/\/services\/(endpoints|errors)$/.test(url.pathname)) reads.push(url.searchParams.get('mode')!)
-  })
-  await page.goto('/services/payments')
-  await expect.poll(() => reads.length).toBe(2)
-  await page.clock.fastForward(3_000)
+test('service overview batches eight reads and refreshes the visible window', async ({ page }) => {
+  const state = await stub(page)
+  state.signals.monitors.alerting = 1
+  state.signals.slos.breaching = 1
+  state.signals.anomaly_rules.firing = 2
+  await page.goto('/services/payments?t=60')
+  await expect(page.locator('.health-badge')).toHaveText('critical')
+  await expect(page.locator('.svc-attach-sub')).toHaveText(['1 alerting', '1 breaching', 'none in window', '2 firing'])
+  await expect(page.locator('.svc-time-series-meta')).toContainText('42 database calls')
+  const reads = () => state.reads.map(url => url.pathname).filter(path =>
+    /^\/api\/v1\/(services\/(?!tag-breakdown)|monitors$|slos$|anomaly-rules$|query\/timeseries$|deploys$|suggest\/service_name$)/.test(path))
+  expect(reads().sort()).toEqual([
+    '/api/v1/deploys', '/api/v1/query/timeseries', '/api/v1/query/timeseries', '/api/v1/services/graph',
+    '/api/v1/services/overview', '/api/v1/services/signals', '/api/v1/suggest/service_name',
+  ])
   await page.getByRole('tab', { name: 'Endpoints' }).click()
-  await expect(page.getByText('No HTTP endpoints in this window')).toBeVisible()
+  await expect(page.locator('.ep-path')).toHaveText('/pay')
+  await page.getByRole('tab', { name: 'Overview' }).click()
+  await page.locator('.tp-trigger').click()
+  await page.getByRole('button', { name: 'Last 3h', exact: true }).click()
+  await expect.poll(() => state.reads.filter(url => url.pathname.endsWith('/overview')).map(url => url.searchParams.get('minutes'))).toEqual(['60', '180'])
+  expect(reads().filter(path => path.endsWith('/signals'))).toHaveLength(1)
+  state.signals.monitors.alerting = 0
+  state.signals.slos.breaching = 0
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(page.locator('.health-badge')).toHaveText('degraded')
+  await expect.poll(() => reads().filter(path => path.endsWith('/overview')).length).toBe(3)
+  expect(reads().filter(path => path.endsWith('/signals'))).toHaveLength(2)
+  expect(reads()).not.toContain('/api/v1/services/endpoints')
+})
+
+test('tables reuse the in-flight overview except for operations and log messages', async ({ page }) => {
+  const state = await stub(page)
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/v1/services/overview?*', async route => {
+    await pending
+    await route.fallback()
+  })
+  const started = page.waitForRequest('**/api/v1/services/overview?*')
+  await page.goto('/services/payments')
+  await started
+  await page.getByRole('tab', { name: 'Endpoints' }).click()
+  await expect(page.locator('.ep-empty')).toHaveText('Loading…')
+  release()
+  await expect(page.locator('.ep-path')).toHaveText('/pay')
   await page.getByRole('button', { name: 'Operations', exact: true }).click()
   await expect(page.getByText('No operations in this window')).toBeVisible()
   await page.getByRole('button', { name: 'Top Errors', exact: true }).click()
+  await expect(page.locator('.err-badge')).toHaveText('503')
+  await page.getByRole('button', { name: 'By message' }).click()
+  await expect(page.getByText('No error/warn logs in this window')).toBeVisible()
+  expect(state.reads.filter(url => /\/services\/(endpoints|errors)$/.test(url.pathname)).map(url => url.searchParams.get('mode'))).toEqual(['operation', 'message'])
+})
+
+test('an Endpoints deep link fetches just the selected table', async ({ page }) => {
+  const state = await stub(page)
+  await page.goto('/services/payments?tab=endpoints')
+  await expect(page.getByText('No HTTP endpoints in this window')).toBeVisible()
+  const tables = state.reads.filter(url => url.pathname.startsWith('/api/v1/services/') && !url.pathname.endsWith('/signals'))
+  expect(tables.map(url => url.pathname)).toEqual(['/api/v1/services/endpoints'])
+  expect(tables[0]!.searchParams.get('mode')).toBe('server')
+})
+
+test('a partial overview keeps successful panels and retries only the missing table when opened', async ({ page }) => {
+  const state = await stub(page)
+  state.overview.endpoint_errors = null
+  state.overview.meta.partial = true
+  await page.goto('/services/payments')
+  await expect(page.getByRole('alert')).toContainText('Some overview panels')
+  await expect(page.locator('.svc-evidence-name').last()).toHaveText('Unavailable')
+  await page.getByRole('tab', { name: 'Endpoints' }).click()
+  await expect(page.locator('.ep-path')).toHaveText('/pay')
+  expect(state.reads.filter(url => /\/services\/(endpoints|errors)$/.test(url.pathname))).toHaveLength(0)
+  await page.getByRole('button', { name: 'Top Errors', exact: true }).click()
   await expect(page.getByText('No errors in this window')).toBeVisible()
-  expect(reads.sort()).toEqual(['endpoint', 'operation', 'server'])
+  expect(state.reads.filter(url => url.pathname.endsWith('/services/errors'))).toHaveLength(1)
 })
 
 test('catalog and graph share fresh data while Refresh forces a new read', async ({ page }) => {

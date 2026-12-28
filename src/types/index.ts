@@ -817,6 +817,21 @@ export interface ServiceErrorsResponse {
   mode: string         // "endpoint" | "message"
 }
 
+export interface ServiceSignals {
+  monitors: { total: number; alerting: number; warning: number }
+  slos: { total: number; breaching: number }
+  anomaly_rules: { total: number; firing: number }
+}
+
+export interface ServiceOverview {
+  latency_histogram: LatencyHistogram | null
+  time_breakdown: ServiceTimeBreakdown | null
+  time_breakdown_timeseries: ServiceTimeBreakdownTimeseries | null
+  endpoints: EndpointsResponse | null
+  endpoint_errors: ServiceErrorsResponse | null
+  meta: { partial: boolean }
+}
+
 // Edition access status returned by the API.
 export interface LicenseStatus {
   valid: boolean
