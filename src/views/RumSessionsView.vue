@@ -48,13 +48,17 @@ const watched = ref(watchedSessions())
 
 /** Any change also applies the typed filters, so toggling a checkbox does not drop them. */
 function apply(next: Partial<SessionFilterState> = {}) {
-  page.value = 0
   void router.replace({ query: sessionStateToQuery({ ...state.value, values: { ...draft.value }, ...next }, route.query) })
 }
 
 function togglePreset() {
   apply(state.value.preset ? { preset: '' } : { preset: 'frustration' })
 }
+
+// Reset with the committed filters, before the request watcher can read the old offset.
+watch([() => props.appName, activeTenant, timeRange, () => JSON.stringify(state.value)], () => {
+  page.value = 0
+}, { flush: 'sync' })
 
 const requests = computed(() => sessionsRequests(props.appName, state.value, timeRange.value, page.value, PAGE_SIZE))
 

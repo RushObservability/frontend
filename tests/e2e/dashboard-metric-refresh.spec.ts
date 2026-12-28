@@ -2,12 +2,14 @@ import { test, expect } from '@playwright/test'
 import { queryUrl, queryReply } from './query-contract'
 
 test('duplicate metric panels both render and keep refreshing', async ({ page }) => {
+  let deploys = 0
   await page.clock.install()
   let queries = 0
   await page.route('**/api/v1/**', async route => {
     const url = queryUrl(route.request())
     const path = url.pathname
     let body: unknown = { deploys: [], services: [], views: [] }
+    if (path === '/api/v1/deploys') deploys++
     if (path === '/api/v1/auth/me') body = { user: { id: 'tester', username: 'tester', role: 'admin' } }
     if (path === '/api/v1/tenants') body = { tenants: [{ id: 'default', name: 'default', enabled: true }] }
     if (path === '/api/v1/dashboards/duplicates') body = {
@@ -37,4 +39,5 @@ test('duplicate metric panels both render and keep refreshing', async ({ page })
     await expect(page.locator('.ts-legend-val')).toHaveText([String(refresh + 2), String(refresh + 2)])
   }
   await expect(page.getByText('Panel unavailable', { exact: true })).toHaveCount(0)
+  expect(deploys).toBe(1)
 })

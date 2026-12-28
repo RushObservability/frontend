@@ -26,6 +26,25 @@ async function stubApi(page: Page) {
   return state
 }
 
+test('healthy alert polls postpone probes and a failed poll lets them resume', async ({ page }) => {
+  await page.clock.install()
+  const state = await stubApi(page)
+  let polls = 0
+  await page.route('**/api/v1/monitors', route => {
+    polls++
+    return polls <= 3 ? route.fulfill({ json: { monitors: [] } }) : route.fulfill({ status: 503 })
+  })
+  await page.goto('/alerts')
+  await expect(page.getByText('No alerts configured')).toBeVisible()
+  for (const count of [2, 3, 4]) {
+    await page.clock.fastForward(11_000)
+    await expect.poll(() => polls).toBe(count)
+  }
+  expect(state.probeCount).toBe(0)
+  await page.clock.fastForward(6_000)
+  await expect.poll(() => state.probeCount).toBe(1)
+})
+
 test('shows on login, traps keyboard focus, and closes automatically on recovery', async ({ page }, info) => {
   const state = await stubApi(page)
   await page.goto('/login')
