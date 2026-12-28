@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import { useAuth } from '../composables/useAuth'
 import { useWidgetData } from '../composables/useWidgetData'
-import { substitute } from '../composables/useVarSubst'
+import { referencedVars, substitute } from '../composables/useVarSubst'
 import { provideChartHover } from '../composables/useChartHover'
 import type { DashboardWithWidgets, Widget, WidgetData, DeployMarker, DashboardVariable, NotebookCellDraft, TimeDomain } from '../types'
 import { VAR_ALL } from '../types'
@@ -159,11 +159,12 @@ function zoomDashboard({ from, to }: TimeDomain) {
 }
 
 function onVarChange(name: string, value: string) {
+  if (varValues.value[name] === value) return
   varValues.value = { ...varValues.value, [name]: value }
   // Reflect in the URL for shareable links.
   const q = { ...route.query, [`var-${name}`]: value }
   router.replace({ query: q })
-  loadAllWidgetData()
+  void refreshAllWidgetData(false, undefined, name)
 }
 
 const refreshOptions = dashboardRefreshOptions
@@ -171,9 +172,10 @@ const refreshInterval = ref(0)
 const refreshLoop = usePollingTask({ category: 'dashboard', intervalMs: 1_000, run: ({ signal }) => refreshAllWidgetData(true, signal) })
 let widgetRefreshRequest: Promise<void> | null = null
 let widgetRefreshController: AbortController | null = null
+let widgetRefreshContext: WidgetRefreshContext | undefined
 let widgetRefreshGeneration = 0
 let widgetRefreshScope = ''
-const widgetRequests = new Map<string, symbol>()
+const widgetRequests = new Map<string, AbortController>()
 interface WidgetRefreshContext { generation: number; variables: Record<string, string>; minutes: number; range: DashboardRange | null }
 
 const isAutoRefreshing = computed(() => !invalidRange.value && !exactRange.value && refreshInterval.value > 0)
@@ -346,7 +348,6 @@ async function loadDashboard() {
     await loadVarOptions()
     initVarValues()
     await loadAllWidgetData()
-    await loadDeploys()
     if (!disposed) setRefresh(refreshInterval.value, false)
   } catch {
     // error in api.error
@@ -355,14 +356,15 @@ async function loadDashboard() {
   }
 }
 
-async function loadDeploys() {
+watch(() => dashboard.value?.widgets.some(widget => widget.widget_type === 'timeseries'), async needed => {
+  if (!needed) return
   try {
     const res = await api.listDeploys()
     deploys.value = res.deploys
   } catch {
     // non-critical
   }
-}
+})
 
 async function loadAllWidgetData() {
   await nextTick() // Measure the new grid after loading or restoring a dashboard.
@@ -370,17 +372,21 @@ async function loadAllWidgetData() {
 }
 
 let deferredPanels: IntersectionObserver | undefined
+const deferred = new Map<Element, Widget>()
 
 // Use one window for the whole refresh, including panels reached later by scrolling.
-function panelsInView(widgets: Widget[], context: WidgetRefreshContext, signal: AbortSignal) {
+function panelsInView(widgets: Widget[], context: WidgetRefreshContext, signal: AbortSignal, needed?: Set<Widget>) {
   deferredPanels?.disconnect()
   deferredPanels = undefined
-  if (tvMode.value || !gridRef.value || typeof IntersectionObserver === 'undefined') return widgets
+  deferred.clear()
+  if (tvMode.value || !gridRef.value || typeof IntersectionObserver === 'undefined') {
+    return needed ? widgets.filter(widget => needed.has(widget)) : widgets
+  }
 
   const margin = 250
-  const deferred = new Map<Element, Widget>()
   const cells = gridRef.value.querySelectorAll<HTMLElement>(':scope > .widget-cell')
   const visible = widgets.filter((widget, i) => {
+    if (needed && !needed.has(widget)) return false
     const cell = cells[i]
     if (!cell || cell.querySelector('dialog[open]')) return true
     const rect = cell.getBoundingClientRect()
@@ -390,7 +396,7 @@ function panelsInView(widgets: Widget[], context: WidgetRefreshContext, signal: 
   })
   if (deferred.size) {
     deferredPanels = new IntersectionObserver((entries, observer) => {
-      if (disposed || signal.aborted || context.generation !== widgetRefreshGeneration || invalidRange.value) return
+      if (disposed || observer !== deferredPanels || signal.aborted || context.generation !== widgetRefreshGeneration || invalidRange.value) return
       for (const entry of entries) {
         if (!entry.isIntersecting) continue
         observer.unobserve(entry.target)
@@ -404,13 +410,30 @@ function panelsInView(widgets: Widget[], context: WidgetRefreshContext, signal: 
   return visible
 }
 
-async function refreshAllWidgetData(rethrow: boolean, signal?: AbortSignal) {
+async function refreshAllWidgetData(rethrow: boolean, signal?: AbortSignal, changedVariable?: string) {
   if (!dashboard.value || disposed || signal?.aborted || invalidRange.value) return
   const widgets = [...dashboard.value.widgets]
   const variables = { ...varValues.value }
   const minutes = dashMinutes.value
   const range = exactRange.value
   const scope = JSON.stringify([dashboard.value.id, range, widgets.map(w => [w.id, w.widget_type, w.query_config]), variables, minutes])
+  // Keep the current window and unrelated in-flight reads. Unseen panels still load on scroll.
+  if (changedVariable && widgetRefreshContext && widgetRefreshController && !widgetRefreshController.signal.aborted) {
+    const context = widgetRefreshContext
+    const currentSignal = widgetRefreshController.signal
+    context.variables = variables
+    widgetRefreshScope = scope
+    const needed = new Set(deferred.values())
+    for (const widget of widgets) {
+      if (!referencedVars(JSON.stringify(widget.query_config)).includes(changedVariable)) continue
+      widgetRequests.get(widget.id)?.abort()
+      delete widgetDataMap.value[widget.id]
+      needed.add(widget)
+    }
+    const visible = panelsInView(widgets, context, currentSignal, needed)
+    await Promise.all(visible.map(widget => loadSingleWidget(widget, false, currentSignal, context)))
+    return
+  }
   if (widgetRefreshRequest && widgetRefreshScope === scope && !widgetRefreshController?.signal.aborted) return widgetRefreshRequest
   widgetRefreshController?.abort()
   const controller = new AbortController()
@@ -426,6 +449,7 @@ async function refreshAllWidgetData(rethrow: boolean, signal?: AbortSignal) {
   }
   widgetRefreshScope = scope
   widgetRefreshController = controller
+  widgetRefreshContext = context
   const run = (async () => {
     const visible = panelsInView(widgets, context, controller.signal)
     await Promise.all(visible.map(widget => loadSingleWidget(widget, rethrow, controller.signal, context)))
@@ -443,15 +467,16 @@ async function refreshAllWidgetData(rethrow: boolean, signal?: AbortSignal) {
 async function loadSingleWidget(widget: Widget, rethrow = false, signal?: AbortSignal, context: WidgetRefreshContext = {
   generation: widgetRefreshGeneration, variables: { ...varValues.value }, minutes: dashMinutes.value, range: exactRange.value,
 }) {
-  const request = Symbol()
+  const request = new AbortController()
   widgetRequests.set(widget.id, request)
-  const isCurrent = () => !disposed && !signal?.aborted && context.generation === widgetRefreshGeneration
+  const requestSignal = signal ? AbortSignal.any([signal, request.signal]) : request.signal
+  const isCurrent = () => !disposed && !requestSignal.aborted && context.generation === widgetRefreshGeneration
     && widgetRequests.get(widget.id) === request && dashboard.value?.widgets.some(w => w.id === widget.id)
   // Keep mounted charts and their local selections across same-scope refreshes.
   widgetLoadingMap.value[widget.id] = !widgetDataMap.value[widget.id] || !!widgetErrorMap.value[widget.id]
   widgetErrorMap.value[widget.id] = null
   try {
-    const data = await fetchWidgetData(widget, context.variables, context.minutes, signal, context.range ?? undefined, { kind: 'dashboard', id: props.id })
+    const data = await fetchWidgetData(widget, context.variables, context.minutes, requestSignal, context.range ?? undefined, { kind: 'dashboard', id: props.id })
     if (isCurrent()) widgetDataMap.value[widget.id] = data
   } catch (e: any) {
     if (!isCurrent()) return

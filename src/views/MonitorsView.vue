@@ -4,6 +4,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import { useAuth } from '../composables/useAuth'
 import { usePollingTask } from '../composables/usePollingTask'
+import { apiAvailability } from '../composables/apiAvailability'
 import type { Monitor } from '../types'
 
 const api = useApi()
@@ -32,7 +33,9 @@ function monitorMatchesService(m: Monitor): boolean {
 async function loadMonitors(rethrow = false, signal?: AbortSignal) {
   try {
     const res = await api.listMonitors(signal)
+    if (signal?.aborted) return
     monitors.value = res.monitors
+    if (signal && Array.isArray(res.monitors)) apiAvailability.noteQuerySuccess()
   } catch (error) {
     if (signal?.aborted) return
     if (rethrow) throw error

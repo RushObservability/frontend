@@ -193,6 +193,61 @@ test('lists sessions with filters and the frustration preset', async ({ page }) 
   await expect(page.getByText('Not watched yet')).toHaveCount(0)
 })
 
+test('session filters and lookback reset pagination in a single request', async ({ page }) => {
+  await page.clock.install()
+  await stub(page)
+  const reads: Array<[number, boolean, number]> = []
+  await page.route('**/api/v1/rum/sessions', route => {
+    const { offset, has_error, time_range } = route.request().postDataJSON()
+    const minutes = (Date.parse(time_range.to) - Date.parse(time_range.from)) / 60_000
+    reads.push([offset, !!has_error, minutes])
+    const total = minutes === 5 ? 1 : 51
+    return route.fulfill({ json: { total, sessions: offset < total ? [{ ...session, user_id: 'user-' + minutes + '-' + offset }] : [] } })
+  })
+  await page.goto('/rum/shop/sessions?t=60')
+  const next = page.getByRole('button', { name: 'Next', exact: true })
+  await next.click()
+  await expect(page.getByText('user-60-50')).toBeVisible()
+  await page.clock.fastForward(3_000) // The old first page is no longer cached.
+  await page.getByRole('checkbox', { name: 'Has error' }).check()
+  await expect(page.getByText('user-60-0')).toBeVisible()
+  expect(reads).toEqual([[0, false, 60], [50, false, 60], [0, true, 60]])
+
+  await next.click()
+  await expect(page.getByText('user-60-50')).toBeVisible()
+  await page.locator('.tp-trigger').click()
+  await page.getByRole('button', { name: 'Last 5m', exact: true }).click()
+  await expect(page.getByText('user-5-0')).toBeVisible()
+  await expect(page.locator('.rum-pager')).toHaveCount(0)
+  expect(reads.slice(3)).toEqual([[50, true, 60], [0, true, 5]])
+})
+
+test('heatmaps resolve the new default path before looking for a replay', async ({ page }) => {
+  await stub(page)
+  const paths: string[] = []
+  let topPage = '/cart'
+  await page.route('**/api/v1/rum/analytics/breakdown', route => route.fulfill({ json: { rows: [{ value: topPage }] } }))
+  await page.route('**/api/v1/rum/sessions', route => {
+    paths.push(route.request().postDataJSON().filters.find((f: { field: string }) => f.field === 'PagePath').value)
+    return route.fulfill({ json: { sessions: [] } })
+  })
+  await page.goto('/rum/shop/heatmaps?t=60')
+  await expect(page.getByRole('meter', { name: 'Reached 50%' })).toBeVisible()
+  topPage = '/checkout'
+  await page.locator('.tp-trigger').click()
+  const heatmap = page.waitForRequest(r => r.url().endsWith('/rum/heatmap') && r.postDataJSON().page_path === topPage)
+  await page.getByRole('button', { name: 'Last 5m', exact: true }).click()
+  await heatmap
+  expect(paths).toEqual(['/cart', '/checkout'])
+})
+
+test('a heatmap URL can load its selected page even without a breakdown', async ({ page }) => {
+  await stub(page)
+  await page.route('**/api/v1/rum/analytics/breakdown', route => route.fulfill({ json: { rows: [] } }))
+  await page.goto('/rum/shop/heatmaps?page=%2Fcart')
+  await expect(page.getByRole('img', { name: '1 click spots on /cart' })).toBeVisible()
+})
+
 test('changes an error status and opens an occurrence at the error time', async ({ page }) => {
   const requests: Array<{ path: string; method: string; body: unknown }> = []
   await stub(page, requests)

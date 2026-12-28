@@ -23,8 +23,8 @@ const { minutes, timeRange } = useRumTimeRange()
 const MAX_PAGE_HEIGHT = 12_000
 const percentFormat = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 0 })
 
-const pages = ref<string[]>([])
-const page = computed(() => typeof route.query.page === 'string' ? route.query.page : pages.value[0] ?? '')
+const pages = ref<string[] | null>(null)
+const page = computed(() => typeof route.query.page === 'string' ? route.query.page : pages.value?.[0] ?? '')
 const mode = ref<'clicks' | 'rage_clicks'>('clicks')
 const heatmap = ref<RumHeatmap | null>(null)
 const heatmapFailed = ref(false)
@@ -48,6 +48,8 @@ function selectPage(value: string) {
 watch([() => props.appName, activeTenant, timeRange], async (_value, _old, onCleanup) => {
   let current = true
   onCleanup(() => { current = false })
+  // A URL-selected page can load immediately. The default belongs to this window's breakdown.
+  pages.value = null
   try {
     const res = await api.rumBreakdown({
       app_name: props.appName,
@@ -62,13 +64,14 @@ watch([() => props.appName, activeTenant, timeRange], async (_value, _old, onCle
   }
 }, { immediate: true })
 
-watch([page, timeRange, activeTenant], async ([pagePath], _old, onCleanup) => {
+watch([page, timeRange, activeTenant, () => props.appName], async ([pagePath], _old, onCleanup) => {
   let current = true
   onCleanup(() => { current = false })
   destroyReplayer()
   heatmap.value = null
   heatmapFailed.value = false
   background.value = 'idle'
+  sessionId.value = ''
   viewport.value = null
   if (!pagePath) return
   let requested = false
@@ -196,8 +199,8 @@ onBeforeUnmount(destroyReplayer)
       <div class="rum-toolbar">
         <label class="rum-field">
           <span>Page</span>
-          <select class="rum-input rum-input-wide" :value="page" :disabled="!pages.length" @change="selectPage(($event.target as HTMLSelectElement).value)">
-            <option v-if="page && !pages.includes(page)" :value="page">{{ page }}</option>
+          <select class="rum-input rum-input-wide" :value="page" :disabled="!pages?.length" @change="selectPage(($event.target as HTMLSelectElement).value)">
+            <option v-if="page && !pages?.includes(page)" :value="page">{{ page }}</option>
             <option v-for="path in pages" :key="path" :value="path">{{ path }}</option>
           </select>
         </label>
@@ -208,7 +211,8 @@ onBeforeUnmount(destroyReplayer)
         <RouterLink v-if="sessionId" class="rum-btn" :to="{ name: 'rum-session', params: { appName, sessionId } }">Open background session</RouterLink>
       </div>
 
-      <EmptyState v-if="!pages.length" title="No pages in this period" description="Page views appear once the SDK runs with trackPageViews." compact />
+      <EmptyState v-if="!page && !pages" title="Loading pages…" tone="loading" compact />
+      <EmptyState v-else-if="!page" title="No pages in this period" description="Page views appear once the SDK runs with trackPageViews." compact />
       <template v-else>
         <EmptyState v-if="heatmapFailed" title="Could not load heatmap data" tone="error" compact />
         <EmptyState
