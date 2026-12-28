@@ -14,6 +14,7 @@ async function stub(page: Page) {
     let body: unknown = { services: [], views: [] }
     if (path === '/api/v1/auth/me') body = { user: { id: 'tester', username: 'tester', role: 'admin' } }
     if (path === '/api/v1/tenants') body = { tenants: [{ id: 'default', name: 'default', enabled: true }] }
+    if (path === '/api/v1/query/metric-previews') return route.fulfill({ status: 404 })
     if (path.startsWith('/prom/')) body = { status: 'success', data: [] }
     if (path === '/prom/api/v1/label/__name__/values') body = { status: 'success', data: ['cpu'] }
     if (path.endsWith('/query_range') || path === '/prom/api/v1/query') {
@@ -79,7 +80,58 @@ test('invalid absolute links fail visibly without silently querying the present'
   expect(queries).toEqual([])
 })
 
-test('metric browse cards refetch their sparklines for a changed absolute window', async ({ page }) => {
+test('visible cards share previews and refetch once for a changed window', async ({ page }) => {
+  const queries = await stub(page)
+  const batches: { names: string[]; time_range: { from: string; to: string } }[] = []
+  const names = ['cpu', 'http.requests_total', 'memory']
+  await page.route('**/prom/api/v1/label/__name__/values', route =>
+    route.fulfill({ json: { status: 'success', data: names } }))
+  await page.route('**/api/v1/query/metric-previews', route => {
+    const batch = route.request().postDataJSON()
+    batches.push(batch)
+    const end = Date.parse(batch.time_range.to) / 1000
+    return route.fulfill({ json: { previews: {
+      cpu: [[end - 60, '1'], [end, '2']], 'http.requests_total': [[end - 60, '4'], [end, '3']], memory: [],
+    } } })
+  })
+  await page.goto('/metrics-browser?mode=explore&from=2026-10-01T10:00Z&to=2026-10-01T12:00Z')
+  await expect(page.locator('.sparkline-svg')).toHaveCount(2)
+  await expect(page.locator('[data-metric="memory"] .sparkline-empty')).toBeVisible()
+  await chooseRange(page, '2026-10-02')
+  await expect.poll(() => batches.length).toBe(2)
+  await expect(page.locator('.sparkline-svg')).toHaveCount(2)
+  for (const [index, batch] of batches.entries()) {
+    expect([...batch.names].sort()).toEqual(names)
+    const day = ['2026-10-01', '2026-10-02'][index]
+    expect(batch.time_range).toEqual({ from: `${day}T10:00:00.000Z`, to: `${day}T12:00:00.000Z` })
+  }
+  expect(queries).toEqual([])
+})
+
+test('an oversized metric name does not break the other previews', async ({ page }) => {
+  const queries = await stub(page)
+  const longName = 'é'.repeat(257)
+  await page.route('**/prom/api/v1/label/__name__/values', route =>
+    route.fulfill({ json: { status: 'success', data: ['cpu', longName] } }))
+  await page.route('**/api/v1/query/metric-previews', route => {
+    expect(route.request().postDataJSON().names).toEqual(['cpu'])
+    return route.fulfill({ json: { previews: { cpu: [[1, '2'], [2, '3']] } } })
+  })
+  await page.goto('/metrics-browser?mode=explore')
+  await expect(page.locator('.sparkline-svg')).toHaveCount(2)
+  expect(queries).toHaveLength(1)
+  expect(queries[0]!.searchParams.get('query')).toContain(longName)
+})
+
+test('a preview server error does not issue individual queries', async ({ page }) => {
+  const queries = await stub(page)
+  await page.route('**/api/v1/query/metric-previews', route => route.fulfill({ status: 503 }))
+  await page.goto('/metrics-browser?mode=explore')
+  await expect(page.locator('.sparkline-empty')).toBeVisible()
+  expect(queries).toEqual([])
+})
+
+test('older servers refetch individual sparklines for a changed absolute window', async ({ page }) => {
   const queries = await stub(page)
   await page.goto(`/metrics-browser?${new URLSearchParams({ mode: 'explore', from: '2026-10-01T10:00Z', to: '2026-10-01T12:00Z' })}`)
   await expect.poll(() => queries.length).toBe(1)

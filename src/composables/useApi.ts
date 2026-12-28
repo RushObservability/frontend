@@ -58,6 +58,7 @@ import type {
   ServiceErrorsResponse,
   PromVectorResponse,
   PromMatrixResponse,
+  PromMatrixResult,
   ApiKey,
   ApiKeyCreated,
   ServiceLink,
@@ -1611,8 +1612,8 @@ export function useApi() {
 
   // ── Tenant API ──
 
-  async function listTenants(): Promise<{ tenants: Tenant[] }> {
-    return await request('/tenants')
+  async function listTenants({ includeDetails = false } = {}): Promise<{ tenants: Tenant[] }> {
+    return await request(includeDetails ? '/tenants?include_details=true' : '/tenants')
   }
 
   async function createTenant(name: string, opts?: {
@@ -1697,8 +1698,8 @@ export function useApi() {
 
   // ── User API ──
 
-  async function listUsers(): Promise<{ users: User[] }> {
-    return await request('/users')
+  async function listUsers({ includeGroups = false } = {}): Promise<{ users: User[] }> {
+    return await request(includeGroups ? '/users?include_groups=true' : '/users')
   }
 
   async function createUser(data: {
@@ -1917,6 +1918,15 @@ export function useApi() {
     const req = metricsQuery(query, at, at)
     const result = await request<unknown>(QUERY_ENDPOINT, { method: 'POST', body: JSON.stringify(req), signal })
     return decodeQuery<{ data: PromVectorResponse }>(result, req).data
+  }
+
+  async function metricPreviews(
+    names: string[], timeRange: { from: string; to: string }, signal?: AbortSignal,
+  ): Promise<{ previews: Record<string, PromMatrixResult['values']> }> {
+    return request('/query/metric-previews', {
+      method: 'POST', body: JSON.stringify({ names, time_range: timeRange }), signal,
+      invalidatesAnalytics: false,
+    })
   }
 
   async function promQueryRange(
@@ -2404,7 +2414,7 @@ export function useApi() {
     rumSummary, rumAnalyticsOverview, rumBreakdown, rumPageVitals, rumPageBackend, rumHeatmap, rumSessionTraces,
     rumTraceSession, rumErrorDetail, setRumErrorStatus, rumReplay, deleteRumReplay,
     getRumConfig, setRumConfig, listRumSourceMaps, deleteRumSourceMap,
-    promQuery, promQueryRange, promLabels, promLabelValues,
+    promQuery, promQueryRange, metricPreviews, promLabels, promLabelValues,
     getArgoApps, getArgoApp, getArgoAppSets,
     getFluxResources, getFluxSources, getFluxResource,
     getK8sSummary, getK8sNamespaces, getK8sResources, getK8sResource,

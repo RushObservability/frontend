@@ -1,17 +1,18 @@
-import { describe, expect, it } from 'vitest'
-import source from './SettingsView.vue?raw'
+import { afterEach, expect, it, vi } from 'vitest'
+import { useApi } from '../composables/useApi'
 
-describe('settings tenant detail loading', () => {
-  it('does not fetch per-tenant signals and retention when Settings opens', () => {
-    const mounted = source.match(/onMounted\(\(\) => \{[\s\S]*?\n\}\)/)?.[0]
-    expect(mounted).toBeDefined()
-    expect(mounted).not.toContain('loadAllTenantRetention()')
-    expect(mounted).not.toContain('loadAllTenantSignals()')
-  })
+afterEach(() => vi.unstubAllGlobals())
 
-  it('loads them once the Tenants section is shown, with bounded concurrency', () => {
-    expect(source).toContain("if (tenantDetailsLoaded || activeTab.value !== 'tenants' || !tenants.value.length) return")
-    expect(source).not.toMatch(/Promise\.allSettled\(\s*tenants\.value\.map/)
-    expect(source.match(/settleWithLimit\(tenants\.value, TENANT_DETAIL_CONCURRENCY,/g)).toHaveLength(2)
-  })
+it('requests administrative detail only when the caller opts in', async () => {
+  const fetch = vi.fn(async (_url: string) => Response.json({ tenants: [], users: [] }))
+  vi.stubGlobal('fetch', fetch)
+  const api = useApi()
+  await api.listTenants()
+  await api.listUsers()
+  await api.listTenants({ includeDetails: true })
+  await api.listUsers({ includeGroups: true })
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    '/api/v1/tenants', '/api/v1/users',
+    '/api/v1/tenants?include_details=true', '/api/v1/users?include_groups=true',
+  ])
 })

@@ -81,7 +81,38 @@ test('General reuses feature flags and defers other settings until their tab ope
   }
 })
 
-test('Tenants requests signal details only for disabled or missing flags', async ({ page }) => {
+test('Tenants loads retention and drop counts together after a plain list', async ({ page }) => {
+  await stubSettingsApi(page, 'admin')
+  const calls: string[] = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (request.method() === 'GET' && url.pathname.startsWith('/api/v1/tenants')) calls.push(url.pathname + url.search)
+  })
+  await page.route('**/api/v1/tenants?include_details=true', route => route.fulfill({ json: { tenants: [{
+    id: 'default', name: 'default', enabled: true,
+    signals: { logs: false, apm: true, metrics: true, rum: true, profiles: true },
+    dropped: { logs: 43 }, retention: { logs_days: 17, traces_days: null, metrics_days: null },
+  }] } }))
+  await openSettings(page, '#groups')
+  expect(calls.every(path => path === '/api/v1/tenants')).toBe(true)
+  await page.getByRole('link', { name: 'Tenants', exact: true }).click()
+  await expect(page.locator('.signal-dropped')).toHaveText('43 dropped (24h)')
+  await expect(page.locator('#panel-tenants')).toContainText('logs: 17d')
+  await page.locator('#panel-tenants').getByRole('button', { name: 'Retention', exact: true }).click()
+  const drawer = page.getByRole('dialog', { name: 'Retention policy' })
+  const logs = drawer.getByRole('spinbutton').first()
+  await expect(logs).toHaveValue('17')
+  await page.route('**/api/v1/tenants/default/retention', route => {
+    expect(route.request().method()).toBe('PUT')
+    return route.fulfill({ json: route.request().postDataJSON() })
+  })
+  await logs.fill('8')
+  await drawer.getByRole('button', { name: /Save/ }).click()
+  await expect(page.locator('#panel-tenants')).toContainText('logs: 8d')
+  expect(calls.filter(path => path !== '/api/v1/tenants')).toEqual(['/api/v1/tenants?include_details=true'])
+})
+
+test('older servers request signal details only for disabled or missing flags', async ({ page }) => {
   await stubSettingsApi(page, 'admin')
   const signals = { logs: true, apm: true, metrics: true, rum: true, profiles: true }
   const tenants = [
@@ -90,7 +121,7 @@ test('Tenants requests signal details only for disabled or missing flags', async
     { id: 'legacy', name: 'legacy', enabled: true },
   ]
   const reads: string[] = []
-  await page.route('**/api/v1/tenants', route => route.fulfill({ json: { tenants } }))
+  await page.route('**/api/v1/tenants?include_details=true', route => route.fulfill({ json: { tenants } }))
   await page.route('**/api/v1/tenants/*/signals', route => {
     const id = new URL(route.request().url()).pathname.split('/').at(-2)!
     reads.push(id)
