@@ -11,7 +11,10 @@ function between(start: string, end: string): string {
 
 describe('service detail Logs tab', () => {
   it('reloads on a window change even while a page is loading, and drops the old responses', () => {
-    expect(between('async function loadData()', 'async function loadSecondaryCharts(')).toContain('if (logsSeen.value) loadLogTraces()')
+    const refresh = between('async function loadData(', 'async function loadSecondaryCharts(')
+    expect(refresh).toContain('logsGeneration++')
+    expect(refresh).toContain('loadTabData(activeTab.value)')
+    expect(refresh).not.toContain('loadLogTraces()')
     const load = between('async function loadLogTraces(', 'async function loadEndpoints(')
     expect(load).toContain('const generation = append ? logsGeneration : ++logsGeneration')
     expect(load.match(/if \(generation !== logsGeneration\) return/g)).toHaveLength(2)

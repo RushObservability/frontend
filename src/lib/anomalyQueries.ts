@@ -2,6 +2,12 @@ import { metricSelector } from './promqlNames'
 
 const counterSuffixes = ['_total', '_count', '_sum', '_bucket', '_created']
 
+export function exactLabelMatcher(label: string, values: string[]) {
+  if (values.length === 1) return label + '=' + JSON.stringify(values[0])
+  const escaped = values.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  return label + '=~' + JSON.stringify('^(' + escaped.join('|') + ')$')
+}
+
 // Match only the names selected by the pattern worker, including dotted OTel names.
 export function detectorQueries(names: string[], labels: string[] = []) {
   const gauges: string[] = []
@@ -15,8 +21,7 @@ export function detectorQueries(names: string[], labels: string[] = []) {
     const by = new Set(labels)
     if (group.length > 1) {
       by.add('__name__')
-      const escaped = group.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-      selector = '{__name__=~' + JSON.stringify('^(' + escaped.join('|') + ')$') + '}'
+      selector = '{' + exactLabelMatcher('__name__', group) + '}'
     }
     const expression = group === counters ? `rate(${selector}[5m])` : selector
     const sum = by.size ? `sum by (${[...by].join(', ')})` : 'sum'

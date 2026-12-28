@@ -48,15 +48,39 @@ test('Usage requests only the visible reports and keeps the stats snapshot indep
   calls.length = 0
   await page.getByRole('button', { name: /^Ingest/ }).click()
   await expect(page.locator('.ingest-board')).toBeVisible()
-  expect(calls.sort()).toEqual(['/usage', '/usage/breakdown', '/usage/summary', '/usage/tenants'])
+  expect(calls.sort()).toEqual(['/usage/breakdown', '/usage/tenants'])
   calls.length = 0
   await page.getByRole('button', { name: 'Overview', exact: true }).click()
   await expect(page.locator('.stats-snapshot')).toContainText('last hour')
   await expect(page.locator('.usage-overview-ingest-panel')).toBeVisible()
-  expect(calls.sort()).toEqual(['/ingest/buffer', '/stats', '/usage', '/usage/summary', '/usage/tenant-breakdown'])
+  expect(calls.sort()).toEqual(['/ingest/buffer', '/stats', '/usage/tenant-breakdown'])
   await page.getByRole('button', { name: '90d' }).click()
   await expect.poll(() => calls.filter(path => path === '/usage/tenant-breakdown').length).toBe(2)
   expect(statsBodies).toEqual([{}])
+})
+
+test('Usage preserves the selected tenant and lookback across tabs and browser history', async ({ page }) => {
+  const { calls } = await stub(page)
+  await page.goto('/usage/metrics')
+  const tenant = page.getByLabel('Ingest tenant')
+  await tenant.selectOption('default')
+  const week = page.getByRole('button', { name: '7d', exact: true })
+  await week.click()
+  await expect(page.locator('.usage-section--signal')).toBeVisible()
+  expect(calls.filter(p => p === '/usage')).toHaveLength(3)
+  calls.length = 0
+  for (const label of ['Logs', 'APM', 'Metrics']) {
+    await page.locator('.usage-subnav-label').filter({ hasText: label }).click()
+    await expect(page.locator('.usage-subnav-item.active')).toContainText(label)
+  }
+  await page.goBack()
+  await expect(page.locator('.usage-subnav-item.active')).toContainText('APM')
+  await expect(tenant).toHaveValue('default')
+  await expect(week).toHaveAttribute('aria-pressed', 'true')
+  expect(calls).toEqual([])
+  await page.getByRole('button', { name: 'Overview', exact: true }).click()
+  await expect(page.locator('.usage-overview-ingest-panel')).toBeVisible()
+  expect(calls.sort()).toEqual(['/ingest/buffer', '/stats', '/usage/breakdown'])
 })
 
 test('Capacity uses fresh gauges and falls back only for missing or stale data', async ({ page }) => {

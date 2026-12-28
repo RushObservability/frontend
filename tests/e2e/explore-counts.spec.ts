@@ -3,13 +3,14 @@ import { queryUrl, queryBody, queryReply } from './query-contract'
 import type { CountBucket, TraceResponse } from '../../src/types'
 
 async function stubExplore(page: Page) {
-  const state = { total: 410_936, kind: 'exact', summaryFails: false, searches: [] as Record<string, any>[], trace: null as TraceResponse | null, histogram: null as CountBucket[] | null }
+  const state = { latency: [] as Record<string, any>[], total: 410_936, kind: 'exact', summaryFails: false, searches: [] as Record<string, any>[], trace: null as TraceResponse | null, histogram: null as CountBucket[] | null }
   await page.route('**/api/v1/**', async route => {
     const path = queryUrl(route.request()).pathname
     let body: unknown = { views: [], services: [], buckets: [], keys: [], groups: [], values: [] }
     if (path === '/api/v1/auth/me') body = { user: { id: 'count-test', username: 'tester', role: 'admin' } }
     if (path === '/api/v1/tenants') body = { tenants: [{ id: 'default', name: 'default', enabled: true }] }
     if (path.startsWith('/api/v1/traces/') && state.trace) body = state.trace
+    if (path === '/api/v1/query/timeseries') state.latency.push(queryBody(route.request()))
     if (path === '/api/v1/explore/search') {
       const query = queryBody(route.request())
       state.searches.push(query)
@@ -324,5 +325,27 @@ for (const mode of ['logs', 'traces']) {
     await expect.poll(() => state.searches.slice(2)).toEqual([
       expect.objectContaining({ include_rows: true, include_summary: true }),
     ])
+    expect(state.latency).toHaveLength(0)
   })
 }
+
+test('latency loads on expansion for the displayed search, ignoring draft edits', async ({ page }) => {
+  const state = await stubExplore(page)
+  await page.goto('/?mode=traces')
+  const toggle = page.locator('.scatter-panel-toggle')
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  expect(state.latency).toHaveLength(0)
+  await page.getByRole('textbox', { name: 'Search traces and logs' }).fill('service_name=draft')
+  await toggle.click()
+  await expect.poll(() => state.latency.length).toBe(1)
+  const { time_range, filters } = state.searches[0]!
+  expect(state.latency[0]).toMatchObject({ time_range, filters, include_heatmap: true })
+  await toggle.click()
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect.poll(() => state.searches.length).toBe(4)
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  expect(state.latency).toHaveLength(1)
+  await toggle.click()
+  await expect.poll(() => state.latency.length).toBe(2)
+  expect(state.latency[1]!.filters).toEqual(state.searches[2]!.filters)
+})

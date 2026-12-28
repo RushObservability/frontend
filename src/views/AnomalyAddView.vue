@@ -3,6 +3,7 @@ import { ref, computed, watch, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import type { NotificationChannel, TimeseriesBucket } from '../types'
+import { detectorQueries } from '../lib/anomalyQueries'
 import { metricSelector } from '../lib/promqlNames'
 
 const api = useApi()
@@ -12,7 +13,6 @@ const route = useRoute()
 // ═══ Types ═══
 interface MetricMonitor {
   name: string
-  query: string
   timestamps: number[]
   values: number[]
   labels?: Record<string, string>
@@ -20,7 +20,6 @@ interface MetricMonitor {
 
 // ═══ Constants ═══
 const MAX_MONITORS = 20
-const COUNTER_SUFFIXES = ['_total', '_count', '_sum', '_bucket', '_created']
 
 const TIME_RANGES = [
   { label: '15m', seconds: 900, step: 15 },
@@ -165,7 +164,7 @@ async function fetchApmData() {
       return
     }
     const name = `${apmService.value}:${apmMetric.value}`
-    previewData.value = [{ name, query: `apm:${apmService.value}:${apmMetric.value}`, timestamps, values }]
+    previewData.value = [{ name, timestamps, values }]
     previewPattern.value = name
     if (!saveName.value) saveName.value = `${apmService.value} ${APM_METRIC_LABELS[apmMetric.value] || apmMetric.value}`
   } catch (e) {
@@ -236,22 +235,6 @@ function onSearchInput() {
 
 function onSearchBlur() {
   setTimeout(() => { acOpen.value = false; acIndex.value = -1 }, 150)
-}
-
-// ═══ Metric helpers ═══
-function isCounter(name: string): boolean {
-  return COUNTER_SUFFIXES.some(s => name.endsWith(s))
-}
-
-function buildQuery(name: string, labels?: string[]): string {
-  const selector = metricSelector(name)
-  if (labels?.length) {
-    const by = labels.join(', ')
-    return isCounter(name)
-      ? `sum by (${by})(rate(${selector}[5m]))`
-      : `sum by (${by})(${selector})`
-  }
-  return isCounter(name) ? `sum(rate(${selector}[5m]))` : `sum(${selector})`
 }
 
 // ═══ EWMA anomaly detection ═══
@@ -415,7 +398,7 @@ async function loadPreviewData(names: string[], labels: string[]): Promise<boole
   const generation = ++previewGeneration
   dataLoading.value = true
   try {
-    const data = await fetchMetrics(names, labels.length ? labels : undefined)
+    const data = await fetchMetrics(names, labels)
     if (generation !== previewGeneration) return false
     previewData.value = data
     return true
@@ -424,46 +407,27 @@ async function loadPreviewData(names: string[], labels: string[]): Promise<boole
   }
 }
 
-async function fetchMetrics(names: string[], labels?: string[]): Promise<MetricMonitor[]> {
+async function fetchMetrics(names: string[], labels: string[]): Promise<MetricMonitor[]> {
   const range = TIME_RANGES[selectedRange.value]!
   const end = Math.floor(Date.now() / 1000)
   const start = end - range.seconds
-  const step = range.step
-  const hasLabels = labels && labels.length > 0
-
-  const results = await Promise.allSettled(
-    names.map(async (name): Promise<MetricMonitor[]> => {
-      const query = buildQuery(name, labels)
-      const resp = await api.promQueryRange(query, start, end, step)
-      if (!resp.result.length) return []
-
-      if (hasLabels) {
-        const monitors: MetricMonitor[] = []
-        for (const series of resp.result) {
-          const timestamps = series.values.map(([ts]) => ts * 1000)
-          const values = series.values.map(([, v]) => parseFloat(v))
-          if (values.length < 3) continue
-          const seriesLabels: Record<string, string> = {}
-          for (const l of labels) {
-            seriesLabels[l] = series.metric[l] || ''
-          }
-          monitors.push({ name, query, timestamps, values, labels: seriesLabels })
-        }
-        return monitors
-      }
-
-      const series = resp.result[0]!
-      const timestamps = series.values.map(([ts]) => ts * 1000)
-      const values = series.values.map(([, v]) => parseFloat(v))
-      if (values.length < 3) return []
-      return [{ name, query, timestamps, values }]
-    })
-  )
-
-  return results
-    .filter((r): r is PromiseFulfilledResult<MetricMonitor[]> =>
-      r.status === 'fulfilled')
-    .flatMap(r => r.value)
+  const results = await Promise.allSettled(detectorQueries(names, labels).map(async group => {
+    const { result } = await api.promQueryRange(group.query, start, end, range.step)
+    const monitors: MetricMonitor[] = []
+    for (const series of result) {
+      const name = group.names.length === 1 ? group.names[0] : series.metric.__name__
+      if (!name || !group.names.includes(name) || series.values.length < 3) continue
+      monitors.push({
+        name,
+        timestamps: series.values.map(([ts]) => ts * 1000),
+        values: series.values.map(([, value]) => parseFloat(value)),
+        labels: labels.length ? Object.fromEntries(labels.map(key => [key, series.metric[key] || ''])) : undefined,
+      })
+    }
+    return monitors
+  }))
+  return results.flatMap(r => r.status === 'fulfilled' ? r.value : [])
+    .sort((a, b) => names.indexOf(a.name) - names.indexOf(b.name))
 }
 
 async function loadMetricNames() {

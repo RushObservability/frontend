@@ -4,6 +4,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import { useAuth } from '../composables/useAuth'
 import { useTenant } from '../composables/useTenant'
+import { GRAPH_REFRESH_MS, selectCatalogService } from '../composables/serviceCatalog'
 import { usePollingTask } from '../composables/usePollingTask'
 import { useTimeRangePreference } from '../composables/useTimeRangePreference'
 import type { ServiceEntry, GraphNode, GraphEdge, Funnel, FunnelResult, FunnelStep } from '../types'
@@ -43,8 +44,20 @@ function onFvKey(e: KeyboardEvent) {
   if (e.key === 'Escape' && showFunnelForm.value) { showFunnelForm.value = false }
 }
 
-onMounted(async () => {
+onMounted(() => {
   window.addEventListener('keydown', onFvKey)
+  if (viewMode.value === 'funnels') loadFunnels()
+  else {
+    loadServiceNames()
+    loadGraphData()
+  }
+  if (viewMode.value === 'graph') graphLoop.start()
+})
+
+let loadingNames = false
+async function loadServiceNames() {
+  if (namesLoaded.value || loadingNames) return
+  loadingNames = true
   // Fast call — just distinct service names, renders table immediately
   try {
     const names = await api.suggestValues('service_name')
@@ -58,10 +71,8 @@ onMounted(async () => {
       namesLoaded.value = true
     } catch { /* ignore */ }
   }
-  if (viewMode.value === 'funnels') loadFunnels()
-  else loadGraphData()
-  if (viewMode.value === 'graph') graphLoop.start()
-})
+  loadingNames = false
+}
 
 // Whether we've loaded stats at least once
 const statsLoaded = computed(() => graphNodes.value.length > 0)
@@ -152,7 +163,12 @@ function onCatalogSort(key: string) {
 }
 function openService(row: Record<string, unknown>) {
   const name = String(row.service_name ?? '')
-  if (name) router.push({ path: `/services/${encodeURIComponent(name)}`, query: { t: String(catalogMinutes.value) } })
+  if (!name) return
+  // Graph-only nodes still need the detail page's exact service lookup.
+  if (graphUpdatedAt && (serviceNames.value.includes(name) || services.value.some(s => s.service_name === name))) {
+    selectCatalogService(name, catalogMinutes.value, graphUpdatedAt, { nodes: graphNodes.value, edges: graphEdges.value })
+  }
+  router.push({ path: `/services/${encodeURIComponent(name)}`, query: { t: String(catalogMinutes.value) } })
 }
 
 function rowNumber(value: unknown): number {
@@ -188,7 +204,6 @@ function latencyClass(ms: number): string {
 
 // ── Graph logic ──
 
-const GRAPH_REFRESH_MS = 30_000
 let graphUpdatedAt = 0
 let graphRequest: { minutes: number; signal?: AbortSignal } | undefined
 
@@ -201,6 +216,7 @@ async function loadGraphData(signal?: AbortSignal) {
   try {
     const result = await api.serviceGraph(minutes, signal)
     if (graphRequest !== request || signal?.aborted || minutes !== graphMinutes.value) return
+    if (!Array.isArray(result.nodes) || !Array.isArray(result.edges)) return
     graphNodes.value = result.nodes
     graphEdges.value = result.edges
     graphUpdatedAt = Date.now()
@@ -227,6 +243,7 @@ watch(viewMode, (mode) => {
   syncUrl()
   if (mode === 'graph') graphLoop.start()
   else graphLoop.stop()
+  if (mode !== 'funnels') loadServiceNames()
   // Catalog and Graph show the same snapshot. Funnels doesn't use it.
   if (mode !== 'funnels' && Date.now() - graphUpdatedAt >= GRAPH_REFRESH_MS) loadGraphData()
 })
@@ -459,8 +476,7 @@ function zoomButton(k: number) {
 function resetView() { zoom.value = 1; pan.value = { x: 0, y: 0 } }
 // Navigate to the service only on a click, not at the end of a drag-pan.
 function onCardClick(name: string) {
-  if (panMoved) return
-  router.push({ path: `/services/${encodeURIComponent(name)}`, query: { t: String(graphMinutes.value) } })
+  if (!panMoved) openService({ service_name: name })
 }
 
 // ═══ Funnels tab ═══
@@ -486,6 +502,7 @@ const FUNNEL_RANGE_OPTS = [
 
 watch(viewMode, (v) => { if (v === 'funnels') loadFunnels() })
 watch(funnelSel, syncUrl)
+watch(showFunnelForm, open => { if (open) loadServiceNames() })
 
 async function loadFunnels() {
   try {

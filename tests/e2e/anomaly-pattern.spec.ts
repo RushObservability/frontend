@@ -104,3 +104,44 @@ test('refreshes independent APM batches and shares each service across detectors
   expect(batches).toHaveLength(4)
   expect(batches.slice(2).flat().sort()).toEqual([...services].sort())
 })
+
+test('preview groups metric names while preserving the chart order', async ({ page }) => {
+  const names = ['cpu_idle', 'cpu_user']
+  const queries = await stub(page, '', names)
+  await page.goto('/anomaly/add')
+  await page.getByPlaceholder(/Metric pattern/).fill('cpu_*')
+  await expect(page.locator('.search-count')).toContainText('2 matched')
+  await page.locator('.monitor-btn').click()
+  await expect(page.locator('.chart-name')).toHaveText(names)
+  expect(queries).toEqual(['sum by (__name__)({__name__=~"^(cpu_idle|cpu_user)$"})'])
+})
+
+test('event charts share one range query and match service names literally', async ({ page }) => {
+  const names = ['api.v2', 'checkout+blue']
+  const now = new Date().toISOString()
+  await stub(page, '', [])
+  await page.route('**/api/v1/anomaly-rules/demo', route => route.fulfill({ json: {
+    rule: { id: 'demo', name: 'Errors', pattern: 'requests_total', source: 'prometheus', split_labels: [],
+      state: 'anomalous', enabled: true, alpha: .3, sensitivity: 3, created_at: now },
+    events: [{ id: 'event', state: 'anomalous', metric: 'requests_total{status_code="502"}',
+      created_at: now, message: 'High', value: 100, deviation: 2, expected: 10 }],
+  } }))
+  await page.route('**/api/v1/anomaly-events/event/correlations', route => route.fulfill({ json: {
+    status_code: 502, window_from: now, window_to: now, services: names.map(name => ({ name, total: 5 })), logs: [],
+  } }))
+  const queries: string[] = []
+  await page.route('**/api/v1/query/execute', async route => {
+    const query = queryUrl(route.request()).searchParams.get('query')
+    if (!query) return route.fulfill({ body: queryReply(route, { rows: [] }) })
+    queries.push(query)
+    const result = [...names].reverse().map(service_name => ({ metric: { service_name },
+      values: Array.from({ length: 20 }, (_, i) => [Date.now() / 1000 + i, '1']) }))
+    await route.fulfill({ body: queryReply(route, { status: 'success', data: { resultType: 'matrix', result } }) })
+  })
+  await page.goto('/anomaly/rules/demo?event=event')
+  const charts = page.locator('.corr-chart-card')
+  await expect(charts).toHaveCount(2)
+  await expect(charts.first()).toContainText(names[0]!)
+  expect(queries).toHaveLength(2)
+  expect(queries[1]).toBe('sum by (service_name)(rate(requests_total{status_code="502", service_name=~"^(api\\\\.v2|checkout\\\\+blue)$"}[5m]))')
+})
