@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch, onMounted } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import { useLicense } from '../composables/useLicense'
@@ -18,8 +18,8 @@ import { metricSelector } from '../lib/promqlNames'
 const route = useRoute()
 const router = useRouter()
 const api = useApi()
-const { loaded, loadLicense, hasEntitlement } = useLicense()
-const { features, loadFeatures } = useFeatures()
+const { loaded, hasEntitlement } = useLicense()
+const { features } = useFeatures()
 const { isAdmin } = useAuth()
 // A free add-on is platform-enabled per the backend (Helm/env → /api/v1/features).
 const featureOn = (k: string) => !!(features.value as Record<string, boolean | undefined>)[k]
@@ -183,17 +183,14 @@ function ensureRoute() {
   }
 }
 
-onMounted(async () => {
-  if (!loaded.value) await loadLicense()
-  await loadFeatures()
-  ensureRoute()
-  await loadServers()
-  await loadDbs()
-})
-
-watch(() => addonKey.value, async () => { ensureRoute(); await loadServers(); await loadDbs() })
-watch(() => selectedServer.value, loadDbs)
-watch(loaded, ensureRoute)
+// App loads the license and tenant features after validating the tenant.
+watch([loaded, addons, addonKey], ensureRoute, { immediate: true })
+watch([addonKey, available], () => {
+  if (available.value) loadServers()
+}, { immediate: true })
+watch([serversLoaded, selectedServer], () => {
+  if (serversLoaded.value) loadDbs()
+}, { immediate: true })
 </script>
 
 <template>

@@ -57,6 +57,50 @@ async function openSettings(page: Page, hash: string) {
   await mounted
 }
 
+test('General reuses feature flags and defers other settings until their tab opens', async ({ page }) => {
+  const calls: string[] = []
+  page.on('request', request => calls.push(new URL(request.url()).pathname))
+  await stubSettingsApi(page, 'admin')
+  await page.route('**/api/v1/features', route => route.fulfill({
+    json: { export_max_rows: 4500, rum: false, deploy_markers: true },
+  }))
+  await openSettings(page, '#general')
+  await expect(page.locator('#panel-general input[type=number]')).toHaveValue('4500')
+  const count = (path: string) => calls.filter(url => url === '/api/v1/' + path).length
+  for (const path of ['users', 'groups', 'channels', 'api-keys', 'monitors', 'settings/password-policy']) {
+    expect(count(path), path).toBe(0)
+  }
+  await page.getByRole('link', { name: 'Users', exact: true }).click()
+  await expect(page.getByText('No users yet', { exact: true })).toBeVisible()
+  await page.goBack()
+  await expect(page.locator('#panel-general')).toBeVisible()
+  await page.goForward()
+  await expect(page.locator('#panel-users')).toBeVisible()
+  for (const path of ['features', 'users', 'groups', 'settings/password-policy']) {
+    expect(count(path), path).toBe(1)
+  }
+})
+
+test('Tenants requests signal details only for disabled or missing flags', async ({ page }) => {
+  await stubSettingsApi(page, 'admin')
+  const signals = { logs: true, apm: true, metrics: true, rum: true, profiles: true }
+  const tenants = [
+    { id: 'default', name: 'default', enabled: true, signals },
+    { id: 'limited', name: 'limited', enabled: true, signals: { ...signals, logs: false } },
+    { id: 'legacy', name: 'legacy', enabled: true },
+  ]
+  const reads: string[] = []
+  await page.route('**/api/v1/tenants', route => route.fulfill({ json: { tenants } }))
+  await page.route('**/api/v1/tenants/*/signals', route => {
+    const id = new URL(route.request().url()).pathname.split('/').at(-2)!
+    reads.push(id)
+    return route.fulfill({ json: { signals: { ...signals, logs: false }, dropped: { logs: 4 } } })
+  })
+  await openSettings(page, '#tenants')
+  await expect(page.locator('.signal-dropped')).toHaveText(['4 dropped (24h)', '4 dropped (24h)'])
+  expect(reads.sort()).toEqual(['legacy', 'limited'])
+})
+
 for (const hash of ['', '#general', '#users', '#not-a-settings-tab']) {
   test(`admin session loading does not depend on the URL hash: ${hash || 'none'}`, async ({ page }) => {
     const state = await stubSettingsApi(page, 'admin')

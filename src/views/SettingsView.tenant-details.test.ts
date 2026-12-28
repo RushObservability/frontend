@@ -3,7 +3,8 @@ import source from './SettingsView.vue?raw'
 
 describe('settings tenant detail loading', () => {
   it('does not fetch per-tenant signals and retention when Settings opens', () => {
-    const mounted = source.slice(source.indexOf('onMounted(async'), source.indexOf('onBeforeUnmount('))
+    const mounted = source.match(/onMounted\(\(\) => \{[\s\S]*?\n\}\)/)?.[0]
+    expect(mounted).toBeDefined()
     expect(mounted).not.toContain('loadAllTenantRetention()')
     expect(mounted).not.toContain('loadAllTenantSignals()')
   })

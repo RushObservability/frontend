@@ -124,13 +124,13 @@ function initVarValues() {
 // Load dropdown options for query/static variables.
 async function loadVarOptions() {
   const opts: Record<string, string[]> = {}
-  for (const v of variables.value) {
+  await Promise.all(variables.value.map(async v => {
     if (v.type === 'static') {
       opts[v.name] = v.options || []
     } else if (v.type === 'query' && v.field) {
       try { opts[v.name] = await api.suggestValues(v.field) } catch { opts[v.name] = [] }
     }
-  }
+  }))
   varOptions.value = opts
 }
 

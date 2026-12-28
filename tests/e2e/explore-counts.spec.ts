@@ -217,6 +217,8 @@ test('counts preserve capped and estimated indicators instead of presenting part
 })
 
 test('the result count label follows spans, traces, and logs when switching modes', async ({ page }) => {
+  const paths: string[] = []
+  page.on('request', request => paths.push(new URL(request.url()).pathname))
   await stubExplore(page)
   await page.goto('/?mode=spans')
   const count = page.locator('.signal-timeline .timeline-total')
@@ -225,8 +227,11 @@ test('the result count label follows spans, traces, and logs when switching mode
   await page.getByText('Traces only', { exact: true }).click()
   await expect(count).toHaveText('410,936traces')
   await expect(page.locator('.stats-bar')).toHaveCount(0)
+  expect(paths).not.toContain('/api/v1/settings/log-views')
   await page.getByRole('button', { name: 'Logs', exact: true }).click()
   await expect(page.locator('.signal-timeline .timeline-total')).toHaveText('410,936events')
+  expect(paths.filter(path => path === '/api/v1/settings/log-views')).toHaveLength(1)
+  expect(paths.filter(path => path === '/api/v1/features')).toHaveLength(1)
   await expect(page.locator('.stats-bar')).toHaveCount(0)
 })
 
