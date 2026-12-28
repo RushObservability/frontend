@@ -177,3 +177,22 @@ test('service tabs reuse the briefing for matching modes only', async ({ page })
   await expect(page.getByText('No errors in this window')).toBeVisible()
   expect(reads.sort()).toEqual(['endpoint', 'operation', 'server'])
 })
+
+test('catalog and graph share fresh data while Refresh forces a new read', async ({ page }) => {
+  await stub(page)
+  const reads: string[] = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (url.pathname === '/api/v1/services/graph') reads.push(url.search)
+  })
+  await page.goto('/services?view=funnels')
+  await expect(page.locator('.toggle-btn.active')).toHaveText('Funnels')
+  expect(reads).toHaveLength(0)
+  for (const name of ['Catalog', 'Graph', 'Catalog', 'Funnels', 'Graph']) {
+    await page.getByRole('button', { name, exact: true }).click()
+    await expect(page.locator('.toggle-btn.active')).toHaveText(name)
+  }
+  expect(reads).toHaveLength(1)
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect.poll(() => reads.length).toBe(2)
+})

@@ -20,16 +20,13 @@ import { isDashboardTv } from './composables/useDashboardTv'
 const route = useRoute()
 const router = useRouter()
 const apiAvailability = createApiAvailabilityMonitor()
-onMounted(apiAvailability.start)
 onBeforeUnmount(apiAvailability.stop)
 const {
   user,
   isAuthenticated,
   isAdmin,
-  checked,
   sessionActivityIntervalMs,
   sessionIdleDeadlineMs,
-  checkSession,
   refreshSession,
   logout,
 } = useAuth()
@@ -204,14 +201,10 @@ watch([theme, storageUserId], ([t, userId]) => {
   try { localStorage.setItem(key, t) } catch { /* storage may be unavailable */ }
 })
 
-// Features and license load once tenants resolve (below). A load issued here,
-// before the session check, ran as no user and was discarded when the user id
-// was set. The public login and SSO setup views do not read either.
-onMounted(async () => {
+// The route guard already checks the session on protected pages.
+onMounted(() => {
   document.documentElement.setAttribute('data-theme', theme.value)
-  if (!checked.value) {
-    await checkSession()
-  }
+  apiAvailability.start(router.isReady().then(() => !!user.value?.id))
 })
 
 // Load tenants whenever auth is (re)established — covers both a hard page load
