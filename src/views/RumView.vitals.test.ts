@@ -2,16 +2,15 @@ import { describe, expect, it } from 'vitest'
 import source from './RumView.vue?raw'
 
 describe('RUM app list', () => {
-  it('fetches app vitals a few at a time', () => {
-    expect(source).toContain("import { settleWithLimit } from '../lib/settleWithLimit'")
-    expect(source).toContain('await settleWithLimit(res.apps, 4, (app) => {')
-    expect(source).not.toMatch(/Promise\.all\(\s*apps\.value\.map/)
+  it('limits per-app requests on older servers', () => {
+    expect(source).toContain('await settleWithLimit(entries, 4,')
   })
 
-  it('ignores responses for an older time range', () => {
-    expect(source).toContain('const generation = ++loadGeneration')
-    expect(source.match(/if \(generation !== loadGeneration\) return/g)).toHaveLength(2)
-    expect(source).toContain('if (generation === loadGeneration) loading.value = false')
-    expect(source).not.toContain('appVitals.value[app.AppName] =')
+  it('cancels older windows and only publishes the latest results', () => {
+    expect(source).toContain('onCleanup(() => controller.abort())')
+    const guard = source.lastIndexOf('if (controller.signal.aborted) return')
+    expect(guard).toBeGreaterThan(source.indexOf('await api.rumVitals('))
+    expect(guard).toBeLessThan(source.indexOf('appVitals.value = next'))
+    expect(guard).toBeLessThan(source.lastIndexOf('loading.value = false'))
   })
 })
