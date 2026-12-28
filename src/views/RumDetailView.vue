@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, shallowRef, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useApi } from '../composables/useApi'
-import type { RumVitalsSummary, RumPageStats, RumIssue, RumSessionSummary, RumSummary, Filter } from '../types'
+import type { RumAppOverview } from '../types'
+import EmptyState from '../components/EmptyState.vue'
 import TimePicker from '../components/TimePicker.vue'
 import DataTable from '../components/DataTable.vue'
 import RumAppLayout from '../components/RumAppLayout.vue'
-import { useTimeRangePreference } from '../composables/useTimeRangePreference'
+import { useRumTimeRange } from '../composables/useRumTimeRange'
+import { useTenant } from '../composables/useTenant'
 
 const props = defineProps<{ appName: string }>()
 
@@ -14,26 +16,24 @@ const router = useRouter()
 const route = useRoute()
 const api = useApi()
 
-// ═══ Controls ═══
-const selectedPreset = useTimeRangePreference()
-
-const timeRange = computed(() => {
-  const to = new Date()
-  const from = new Date(to.getTime() - selectedPreset.value * 60 * 1000)
-  return { from: from.toISOString(), to: to.toISOString() }
-})
-
-const effectiveFilters = computed((): Filter[] => {
-  return [{ field: 'AppName', op: '=', value: props.appName }]
-})
-
-// ═══ Data ═══
+const { activeTenant } = useTenant()
+const { minutes: selectedPreset, timeRange } = useRumTimeRange()
 const loadingData = ref(false)
-const vitals = ref<RumVitalsSummary[]>([])
-const pages = ref<RumPageStats[]>([])
-const errors = ref<RumIssue[]>([])
-const sessions = ref<RumSessionSummary[]>([])
-const summary = ref<RumSummary | null>(null)
+const overview = shallowRef<RumAppOverview>()
+const summary = computed(() => {
+  const totals = overview.value?.summary
+  return typeof totals?.sessions === 'number' ? totals : null
+})
+
+watch([() => props.appName, timeRange, activeTenant], async ([appName, range], _old, onCleanup) => {
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  loadingData.value = true
+  const result = await api.rumAppOverview(appName, range, controller.signal).catch(() => undefined)
+  if (controller.signal.aborted) return
+  overview.value = result
+  loadingData.value = false
+}, { immediate: true })
 
 // ═══ Formatters ═══
 function formatCompact(n: number): string {
@@ -94,45 +94,16 @@ const vitalDescriptions: Record<string, { full: string; desc: string; good: stri
   TTFB: { full: 'Time to First Byte', desc: 'Time from navigation start until the first byte of the response. Measures server responsiveness.', good: '\u2264 800ms', poor: '> 1.8s' },
 }
 
-function getVitalP75(name: string): number {
-  const v = vitals.value.find(v => v.VitalName === name)
-  return v ? v.p75 : 0
+function vitalP75(name: string): string {
+  const value = overview.value?.vitals?.find(v => v.VitalName === name)?.p75
+  if (value == null) return '—'
+  return name === 'CLS' ? value.toFixed(2) : formatVitalValue(name, value)
 }
 
 const errorRatePct = computed(() => (summary.value?.error_rate ?? 0) * 100)
 
 function truncate(s: string, max: number): string {
   return s.length > max ? s.slice(0, max) + '...' : s
-}
-
-// ═══ Fetch data ═══
-// Range changes can overlap; only the newest request may write.
-let dataGeneration = 0
-
-async function fetchData() {
-  const generation = ++dataGeneration
-  loadingData.value = true
-  const req = { time_range: timeRange.value, filters: effectiveFilters.value }
-
-  try {
-    const [vitalsRes, pagesRes, errorsRes, sessionsRes, summaryRes] = await Promise.all([
-      api.rumVitals(req).catch(() => ({ vitals: [] })),
-      api.rumPages({ ...req, limit: 20 }).catch(() => ({ pages: [] })),
-      api.rumErrors({ ...req, app_name: props.appName, limit: 10 }).catch(() => ({ errors: [] })),
-      api.rumSessions({ ...req, app_name: props.appName, limit: 20 }).catch(() => ({ sessions: [] })),
-      api.rumSummary({ ...req, app_name: props.appName }).catch(() => null),
-    ])
-    if (generation !== dataGeneration) return
-
-    vitals.value = vitalsRes.vitals
-    pages.value = pagesRes.pages
-    errors.value = errorsRes.errors ?? []
-    sessions.value = sessionsRes.sessions ?? []
-    // Older APIs have no summary endpoint; keep the bar empty rather than wrong.
-    summary.value = typeof summaryRes?.sessions === 'number' ? summaryRes : null
-  } finally {
-    if (generation === dataGeneration) loadingData.value = false
-  }
 }
 
 function openSession(id: string) {
@@ -142,41 +113,6 @@ function openSession(id: string) {
 function openError(fingerprint: string) {
   router.push({ name: 'rum-error', params: { appName: props.appName, fingerprint } })
 }
-
-// ═══ URL state sync ═══
-function syncUrlState() {
-  const query: Record<string, string> = {}
-  if (selectedPreset.value !== 60) query.t = String(selectedPreset.value)
-  router.replace({ query })
-}
-
-// ═══ Lifecycle ═══
-let initializing = true
-
-onMounted(() => {
-  // Restore state from URL before first fetch
-  const q = route.query
-  // Session links from before the session page opened a drawer here.
-  if (typeof q.session === 'string' && q.session) {
-    router.replace({ name: 'rum-session', params: { appName: props.appName, sessionId: q.session } })
-    return
-  }
-  if (q.t) {
-    const t = parseInt(q.t as string, 10)
-    if (t > 0) {
-      selectedPreset.value = t
-    }
-  }
-
-  fetchData()
-  initializing = false
-})
-
-watch(selectedPreset, () => {
-  if (initializing) return
-  syncUrlState()
-  fetchData()
-})
 </script>
 
 <template>
@@ -188,15 +124,17 @@ watch(selectedPreset, () => {
 
     <!-- ═══ Loading indicator ═══ -->
     <div v-if="loadingData" class="loading-bar"></div>
+    <EmptyState v-else-if="!overview" title="Could not load the app overview" tone="error" compact />
+    <EmptyState v-else-if="!summary" title="Could not load the summary" tone="error" compact />
 
     <!-- ═══ Top Metrics Bar ═══ -->
-    <div class="metrics-bar" :class="{ dimmed: loadingData }">
+    <div v-if="overview" class="metrics-bar" :class="{ dimmed: loadingData }">
       <div class="metric-item">
         <div class="metric-icon">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
         </div>
         <div class="metric-label">p75 INP</div>
-        <div class="metric-value">{{ formatVitalValue('INP', getVitalP75('INP')) }}</div>
+        <div class="metric-value">{{ vitalP75('INP') }}</div>
       </div>
       <div class="metric-sep"></div>
       <div class="metric-item">
@@ -204,7 +142,7 @@ watch(selectedPreset, () => {
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
         </div>
         <div class="metric-label">p75 CLS</div>
-        <div class="metric-value">{{ getVitalP75('CLS').toFixed(2) }}</div>
+        <div class="metric-value">{{ vitalP75('CLS') }}</div>
       </div>
       <div class="metric-sep"></div>
       <div class="metric-item">
@@ -241,16 +179,16 @@ watch(selectedPreset, () => {
     </div>
 
     <!-- ═══ Web Vitals + Pages/Errors Layout ═══ -->
-    <div class="section-header-row">
+    <div v-if="overview" class="section-header-row">
       <div class="section-title">Web Vitals</div>
       <span class="section-context">p75 performance and rating distribution · last {{ rangeLabel(selectedPreset) }}</span>
     </div>
 
-    <div class="main-layout" :class="{ dimmed: loadingData }">
+    <div v-if="overview" class="main-layout" :class="{ dimmed: loadingData }">
       <!-- Left column: Web Vitals + Sessions -->
       <div class="main-col">
-        <div class="vitals-list" v-if="vitals.length">
-          <div v-for="v in vitals" :key="v.VitalName" class="vital-row" :class="'rating-' + vitalRating(v.VitalName, v.p75)">
+        <div class="vitals-list" v-if="overview.vitals?.length">
+          <div v-for="v in overview.vitals" :key="v.VitalName" class="vital-row" :class="'rating-' + vitalRating(v.VitalName, v.p75)">
             <div class="vital-row-top">
               <span class="vital-name vital-has-tip">
                 {{ v.VitalName }}
@@ -284,6 +222,7 @@ watch(selectedPreset, () => {
             </div>
           </div>
         </div>
+        <EmptyState v-else-if="!overview.vitals" title="Could not load web vitals" tone="error" compact />
         <div v-else class="empty-section muted">No web vitals data for this period.</div>
 
         <!-- Sessions -->
@@ -295,7 +234,7 @@ watch(selectedPreset, () => {
             </div>
             <RouterLink class="panel-count panel-link" :to="{ name: 'rum-sessions', params: { appName }, query: route.query }">All sessions</RouterLink>
           </div>
-          <DataTable v-if="sessions.length" class="rum-table" bare>
+          <DataTable v-if="overview.sessions?.length" class="rum-table" bare>
             <thead>
               <tr>
                 <th>Session</th>
@@ -308,7 +247,7 @@ watch(selectedPreset, () => {
             </thead>
             <tbody>
               <tr
-                v-for="s in sessions"
+                v-for="s in overview.sessions"
                 :key="s.SessionId"
                 class="clickable-row"
                 @click="openSession(s.SessionId)"
@@ -322,6 +261,7 @@ watch(selectedPreset, () => {
               </tr>
             </tbody>
           </DataTable>
+          <EmptyState v-else-if="!overview.sessions" title="Could not load sessions" tone="error" compact />
           <div v-else class="empty-section muted">No sessions in this period.</div>
         </div>
       </div>
@@ -335,9 +275,9 @@ watch(selectedPreset, () => {
               <div class="section-title">Top pages</div>
               <div class="panel-subtitle">Where users are spending time in the app</div>
             </div>
-            <span class="panel-count">{{ pages.length }} routes</span>
+            <span v-if="overview.pages" class="panel-count">{{ overview.pages.length }} routes</span>
           </div>
-          <DataTable v-if="pages.length" class="rum-table" bare>
+          <DataTable v-if="overview.pages?.length" class="rum-table" bare>
             <thead>
               <tr>
                 <th>Page</th>
@@ -348,7 +288,7 @@ watch(selectedPreset, () => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="p in pages.slice(0, 10)" :key="p.PagePath">
+              <tr v-for="p in overview.pages.slice(0, 10)" :key="p.PagePath">
                 <td class="mono page-cell" :title="p.PagePath">{{ truncate(p.PagePath, 30) }}</td>
                 <td class="num">{{ formatCompact(p.views) }}</td>
                 <td class="num">{{ formatCompact(p.unique_sessions) }}</td>
@@ -357,6 +297,7 @@ watch(selectedPreset, () => {
               </tr>
             </tbody>
           </DataTable>
+          <EmptyState v-else-if="!overview.pages" title="Could not load top pages" tone="error" compact />
           <div v-else class="empty-section muted">No page data.</div>
         </div>
 
@@ -369,7 +310,7 @@ watch(selectedPreset, () => {
             </div>
             <RouterLink class="panel-count panel-link" :to="{ name: 'rum-errors', params: { appName }, query: route.query }">All errors</RouterLink>
           </div>
-          <DataTable v-if="errors.length" class="rum-table" bare>
+          <DataTable v-if="overview.errors?.length" class="rum-table" bare>
             <thead>
               <tr>
                 <th>Message</th>
@@ -379,7 +320,7 @@ watch(selectedPreset, () => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="e in errors" :key="e.fingerprint" class="clickable-row" @click="openError(e.fingerprint)">
+              <tr v-for="e in overview.errors" :key="e.fingerprint" class="clickable-row" @click="openError(e.fingerprint)">
                 <td class="mono err-cell" :title="e.message"><RouterLink :to="{ name: 'rum-error', params: { appName, fingerprint: e.fingerprint } }" @click.stop>{{ truncate(e.message, 40) }}</RouterLink></td>
                 <td class="num">{{ formatCompact(e.count) }}</td>
                 <td class="num">{{ e.sessions }}</td>
@@ -387,6 +328,7 @@ watch(selectedPreset, () => {
               </tr>
             </tbody>
           </DataTable>
+          <EmptyState v-else-if="!overview.errors" title="Could not load errors" tone="error" compact />
           <div v-else class="empty-section muted">No errors in this period.</div>
         </div>
       </div>

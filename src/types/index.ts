@@ -1486,6 +1486,15 @@ export interface RumPageVitalRow {
   poor_pct?: number
 }
 
+export interface RumAppOverview {
+  summary: RumSummary | null
+  vitals: RumVitalsSummary[] | null
+  pages: RumPageStats[] | null
+  errors: Pick<RumIssue, 'fingerprint' | 'message' | 'error_type' | 'count' | 'sessions'>[] | null
+  sessions: Pick<RumSessionSummary, 'SessionId' | 'UserId' | 'browser' | 'page_count' | 'error_count' | 'duration_s'>[] | null
+  meta: { partial: boolean }
+}
+
 export interface RumAnalyticsBatch {
   overview: { current: RumAnalyticsTotals; previous: RumAnalyticsTotals } | null
   breakdowns: Partial<Record<RumBreakdownDimension, RumBreakdownRow[]>> | null

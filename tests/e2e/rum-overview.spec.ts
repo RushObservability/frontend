@@ -89,6 +89,114 @@ function analyticsCalls(page: Page) {
   return calls
 }
 
+const appOverview = {
+  summary: { sessions: 29, users: 15, avg_load_ms: 480, error_rate: 0.25 },
+  vitals: [{ VitalName: 'INP', p75: 120, good_pct: 90, needs_improvement_pct: 10, poor_pct: 0 }],
+  pages: [{ PagePath: '/checkout', views: 33, unique_sessions: 20, avg_load_ms: 300, error_count: 1 }],
+  sessions: [{ SessionId: 'visit-123', UserId: 'reader-1', browser: 'Chrome', page_count: 3, error_count: 1, duration_s: 15 }],
+  errors: [{ fingerprint: 'fp-1', message: 'Payment failed', error_type: 'TypeError', count: 2, sessions: 1 }],
+  meta: { partial: false },
+}
+
+test('app overview reads all five panels once per window and clears failed panels', async ({ page }) => {
+  const calls = analyticsCalls(page)
+  const minutes: number[] = []
+  await page.route('**/api/v1/rum/overview', route => {
+    const body = route.request().postDataJSON()
+    expect(body).toEqual({ app_name: 'shop', time_range: { from: expect.any(String), to: expect.any(String) } })
+    minutes.push((Date.parse(body.time_range.to) - Date.parse(body.time_range.from)) / 60_000)
+    return route.fulfill({ json: minutes.length === 1 ? appOverview : {
+      ...appOverview, vitals: null, errors: null, sessions: [], meta: { partial: true },
+    } })
+  })
+  await page.goto('/rum/shop?t=180')
+  await expect(page.locator('.metrics-bar .metric-value')).toHaveText(['120ms', '—', '480ms', '25%', '15', '29'])
+  await expect(page.getByText('/checkout', { exact: true })).toBeVisible()
+  await expect(page.getByText('reader-1')).toBeVisible()
+  await expect(page.getByRole('link', { name: /visit-12/ })).toHaveAttribute('href', '/rum/shop/sessions/visit-123')
+  await expect(page.getByRole('link', { name: 'Payment failed' })).toHaveAttribute('href', '/rum/shop/errors/fp-1')
+  expect(calls).toEqual(['overview'])
+
+  await page.locator('.tp-trigger').click()
+  await page.getByRole('button', { name: 'Last 5m', exact: true }).click()
+  await expect(page).toHaveURL(/\/rum\/shop\?t=5$/)
+  await expect(page.getByText('Could not load web vitals')).toBeVisible()
+  await expect(page.getByText('Could not load errors')).toBeVisible()
+  await expect(page.getByText('No sessions in this period.')).toBeVisible()
+  await expect(page.getByText('Payment failed')).toHaveCount(0)
+  await expect(page.getByText('/checkout', { exact: true })).toBeVisible()
+  await expect(page.locator('.metrics-bar .metric-value').first()).toHaveText('—')
+  expect(calls).toEqual(['overview', 'overview'])
+  expect(minutes).toEqual([180, 5])
+})
+
+test('changing the app window cancels the old batch before it can trigger a fallback', async ({ page }) => {
+  const calls = analyticsCalls(page)
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/v1/rum/overview', async route => {
+    if (calls.length === 1) {
+      await pending
+      return route.fulfill({ status: 404 })
+    }
+    return route.fulfill({ json: appOverview })
+  })
+  const aborted = page.waitForEvent('requestfailed', req => req.url().endsWith('/rum/overview'))
+  await page.goto('/rum/shop')
+  await expect.poll(() => calls).toEqual(['overview'])
+  await page.locator('.tp-trigger').click()
+  await page.getByRole('button', { name: 'Last 5m', exact: true }).click()
+  await expect(page.getByText('reader-1')).toBeVisible()
+  release()
+  await aborted
+  await expect(page.getByText('reader-1')).toBeVisible()
+  expect(calls).toEqual(['overview', 'overview'])
+})
+
+test('an app overview outage does not fan out into five retries', async ({ page }) => {
+  const calls = analyticsCalls(page)
+  await page.route('**/api/v1/rum/overview', route => route.fulfill({ status: 503 }))
+  await page.goto('/rum/shop')
+  await expect(page.getByText('Could not load the app overview')).toBeVisible()
+  expect(calls).toEqual(['overview'])
+})
+
+test('older servers use scoped overview reads and only probe the missing route once', async ({ page }) => {
+  const calls = analyticsCalls(page)
+  const legacy = ['errors', 'pages', 'sessions', 'summary', 'vitals'] as const
+  await page.route('**/api/v1/rum/overview', route => route.fulfill({ status: 404 }))
+  for (const key of legacy) {
+    await page.route('**/api/v1/rum/' + key, route => {
+      const body = route.request().postDataJSON()
+      expect(body.filters).toEqual([{ field: 'AppName', op: '=', value: 'shop' }])
+      if (key !== 'pages' && key !== 'vitals') expect(body.app_name).toBe('shop')
+      if (key === 'pages' || key === 'sessions') expect(body.limit).toBe(20)
+      if (key === 'errors') {
+        expect(body.limit).toBe(10)
+        return route.fulfill({ status: 503 })
+      }
+      if (key === 'summary') return route.fulfill({ json: {} })
+      return route.fulfill({ json: { [key]: appOverview[key] } })
+    })
+  }
+  await page.goto('/rum/shop')
+  await expect(page.getByText('reader-1')).toBeVisible()
+  await expect(page.getByText('Could not load errors')).toBeVisible()
+  await expect(page.locator('.metrics-bar .metric-value').last()).toHaveText('—')
+  expect(calls[0]).toBe('overview')
+  expect(calls.slice(1).sort()).toEqual(legacy)
+  await page.locator('.tp-trigger').click()
+  await page.getByRole('button', { name: 'Last 5m', exact: true }).click()
+  await expect.poll(() => calls.slice(6).sort()).toEqual(legacy)
+})
+
+test('legacy session links skip app overview reads', async ({ page }) => {
+  const calls = analyticsCalls(page)
+  await page.goto('/rum/shop?session=visit-123')
+  await expect(page).toHaveURL(/\/rum\/shop\/sessions\/visit-123$/)
+  expect(calls).toEqual([])
+})
+
 const totals = { visitors: 23, sessions: 29, page_views: 44, bounce_rate: 0.25, avg_session_duration_ms: 100 }
 const overview = { current: totals, previous: totals }
 const breakdown = (value: string) => ({ ...totals, value })

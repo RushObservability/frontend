@@ -88,6 +88,7 @@ import type {
   RumSessionTrace,
   RumTraceSession,
   RumAppEntry,
+  RumAppOverview,
   RumCohortReport,
   RumSummary,
   RumSourceMap,
@@ -1361,52 +1362,66 @@ export function useApi() {
     })
   }
 
-  async function rumVitals(req: {
+  type RumWindow = { app_name: string; time_range: { from: string; to: string }; filters?: Filter[] }
+  const post = (body: unknown) => ({ method: 'POST', body: JSON.stringify(body) })
+
+  function rumVitals(req: {
     time_range: { from: string; to: string }
     filters: Filter[]
-  }): Promise<{ vitals: RumVitalsSummary[] }> {
-    return await request('/rum/vitals', {
-      method: 'POST',
-      body: JSON.stringify(req),
-    })
+  }, signal?: AbortSignal): Promise<{ vitals: RumVitalsSummary[] }> {
+    return request('/rum/vitals', { ...post(req), signal })
   }
 
-  async function rumPages(req: {
+  function rumPages(req: {
     time_range: { from: string; to: string }
     filters: Filter[]
     limit?: number
-  }): Promise<{ pages: RumPageStats[] }> {
-    return await request('/rum/pages', {
-      method: 'POST',
-      body: JSON.stringify(req),
-    })
+  }, signal?: AbortSignal): Promise<{ pages: RumPageStats[] }> {
+    return request('/rum/pages', { ...post(req), signal })
   }
 
-  async function rumErrors(req: {
+  function rumErrors(req: {
     app_name?: string
     time_range: { from: string; to: string }
     filters: Filter[]
     status?: RumIssueStatus | 'all'
     limit?: number
-  }): Promise<{ errors: RumIssue[] }> {
-    return await request('/rum/errors', {
-      method: 'POST',
-      body: JSON.stringify(req),
-    })
+  }, signal?: AbortSignal): Promise<{ errors: RumIssue[] }> {
+    return request('/rum/errors', { ...post(req), signal })
   }
 
-  async function rumSessions(req: RumSessionsRequest): Promise<{ sessions: RumSessionSummary[]; total?: number }> {
-    return await request('/rum/sessions', {
-      method: 'POST',
-      body: JSON.stringify(req),
-    })
+  function rumSessions(req: RumSessionsRequest, signal?: AbortSignal): Promise<{ sessions: RumSessionSummary[]; total?: number }> {
+    return request('/rum/sessions', { ...post(req), signal })
   }
 
-  type RumWindow = { app_name: string; time_range: { from: string; to: string }; filters?: Filter[] }
-  const post = (body: unknown) => ({ method: 'POST', body: JSON.stringify(body) })
+  function rumSummary(req: RumWindow, signal?: AbortSignal): Promise<RumSummary> {
+    return request('/rum/summary', { ...post(req), signal })
+  }
 
-  function rumSummary(req: RumWindow): Promise<RumSummary> {
-    return request('/rum/summary', post(req))
+  let supportsAppOverview = true
+  async function rumAppOverview(appName: string, timeRange: RumWindow['time_range'], signal: AbortSignal): Promise<RumAppOverview> {
+    if (supportsAppOverview) {
+      try {
+        return await request('/rum/overview', { ...post({ app_name: appName, time_range: timeRange }), signal })
+      } catch (error) {
+        const status = (error as { status?: number } | null)?.status
+        // Only a missing route warrants five separate reads on older servers.
+        if (signal.aborted || (status !== 404 && status !== 405)) throw error
+        supportsAppOverview = false
+      }
+    }
+
+    const req = { time_range: timeRange, filters: [{ field: 'AppName', op: '=', value: appName }] }
+    const scoped = { ...req, app_name: appName }
+    const [summary, vitals, pages, errors, sessions] = await Promise.all([
+      rumSummary(scoped, signal).catch(() => null),
+      rumVitals(req, signal).then(res => res.vitals).catch(() => null),
+      rumPages({ ...req, limit: 20 }, signal).then(res => res.pages).catch(() => null),
+      rumErrors({ ...scoped, limit: 10 }, signal).then(res => res.errors).catch(() => null),
+      rumSessions({ ...scoped, limit: 20 }, signal).then(res => res.sessions).catch(() => null),
+    ])
+    const partial = [summary, vitals, pages, errors, sessions].includes(null)
+    return { summary, vitals, pages, errors, sessions, meta: { partial } }
   }
 
   function rumAnalyticsBatch(req: RumWindow & {
@@ -2431,7 +2446,7 @@ export function useApi() {
     getUsage, getLabelBreakdown, getTelemetryQuality, getNoiseWaste,
     getUsageMeteringSummary, getUsageMeteringBreakdown, getUsageMeteringTenantBreakdown, getUsageMeteringTenants,
     rumApps, queryRumEvents, rumVitals, rumAppVitals, rumPages, rumErrors, rumSessions, rumSession, rumCohorts,
-    rumSummary, rumAnalyticsBatch, rumAnalyticsOverview, rumBreakdown, rumPageVitals, rumPageBackend, rumHeatmap, rumSessionTraces,
+    rumSummary, rumAppOverview, rumAnalyticsBatch, rumAnalyticsOverview, rumBreakdown, rumPageVitals, rumPageBackend, rumHeatmap, rumSessionTraces,
     rumTraceSession, rumErrorDetail, setRumErrorStatus, rumReplay, deleteRumReplay,
     getRumConfig, setRumConfig, listRumSourceMaps, deleteRumSourceMap,
     promQuery, promQueryRange, metricPreviews, promLabels, promLabelValues,

@@ -20,10 +20,10 @@ test.beforeEach(async ({ page }) => {
     const data = {
       '/api/v1/auth/me': { user: { id: 'reader', username: 'reader', role: 'viewer' } },
       '/api/v1/tenants': { tenants: [{ id: 'default', name: 'default', enabled: true }] },
-      '/api/v1/rum/vitals': { vitals: [] },
-      '/api/v1/rum/pages': { pages: [] },
-      '/api/v1/rum/errors': { errors: [] },
-      '/api/v1/rum/sessions': { sessions: [] },
+      '/api/v1/rum/overview': {
+        summary: { sessions: 0, users: 0, error_rate: 0, avg_load_ms: 0 },
+        vitals: [], pages: [], errors: [], sessions: [], meta: { partial: false },
+      },
     }[pathname] || {}
     await route.fulfill({ json: data })
   })
