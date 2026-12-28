@@ -169,12 +169,12 @@ describe('Explore query plan', () => {
     }
   })
 
-  it('loads rows and summaries independently for each live refresh', () => {
+  it('requests rows and summaries together on live refreshes', () => {
     const livePoll = between('async function livePoll(', 'const liveLoop =')
     expect(livePoll.match(/api\.queryExplore\(/g)).toHaveLength(1)
-    expect(livePoll).toContain('settleExploreRequest({')
+    expect(livePoll).not.toContain('settleExploreRequest({')
     expect(livePoll).toContain('include_rows: true')
-    expect(livePoll).toContain('include_summary: false')
+    expect(livePoll).toContain('include_summary: true')
     expect(livePoll).toContain('settleLatencyTimeseries({')
     expect(livePoll).not.toContain('api.queryEvents(')
     expect(livePoll).not.toContain('api.queryCount(')

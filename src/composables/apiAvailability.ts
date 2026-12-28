@@ -5,6 +5,7 @@ import { recordOperationalMetric } from '../lib/operationalTelemetry'
 // With no cookie, query-api returns 401 without renewing a user's session.
 export const API_AVAILABILITY_PATH = '/api/v1/auth/me'
 const HEALTHY_INTERVAL_MS = 15_000
+const IDLE_INTERVAL_MS = 60_000
 const RETRY_INTERVAL_MS = 5_000
 const CONFIRM_DELAY_MS = 2_000
 const TIMEOUT_MS = 4_000
@@ -16,6 +17,8 @@ export function createApiAvailabilityMonitor() {
   const dismissed = ref(false)
   let failures = 0
   let active = false
+  let lastActivity = Date.now()
+  let lastSuccess = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let controller: AbortController | undefined
   let pending: Promise<void> | undefined
@@ -94,6 +97,7 @@ export function createApiAvailabilityMonitor() {
             recordOperationalMetric('frontend_api_outage', { reason: outageReason }, Math.max(0, performance.now() - outageStarted))
             outageStarted = null
           }
+          lastSuccess = Date.now()
           firstFailureAt = null
           failures = 0
           unavailable.value = false
@@ -102,7 +106,8 @@ export function createApiAvailabilityMonitor() {
           firstFailureAt ??= started
           if (++failures >= 2) markUnavailable(reason)
         }
-        schedule(failures === 1 ? CONFIRM_DELAY_MS : unavailable.value ? RETRY_INTERVAL_MS : HEALTHY_INTERVAL_MS)
+        const healthyDelay = lastSuccess - lastActivity >= IDLE_INTERVAL_MS ? IDLE_INTERVAL_MS : HEALTHY_INTERVAL_MS
+        schedule(failures === 1 ? CONFIRM_DELAY_MS : unavailable.value ? RETRY_INTERVAL_MS : healthyDelay)
       }
     })
     return pending
@@ -117,8 +122,19 @@ export function createApiAvailabilityMonitor() {
     void check()
   }
 
+  function noteActivity() {
+    const wasIdle = lastSuccess - lastActivity >= IDLE_INTERVAL_MS
+    lastActivity = Date.now()
+    if (wasIdle && !pending && !failures && !unavailable.value) {
+      schedule(Math.max(0, lastSuccess + HEALTHY_INTERVAL_MS - lastActivity))
+    }
+  }
+
   function onVisibilityChange() {
-    if (document.visibilityState === 'visible') void check()
+    if (document.visibilityState === 'visible') {
+      lastActivity = Date.now()
+      void check()
+    }
   }
 
   function start() {
@@ -146,6 +162,6 @@ export function createApiAvailabilityMonitor() {
     unavailable: readonly(unavailable), checking: readonly(checking), offline: readonly(offline),
     open: computed(() => unavailable.value && !dismissed.value),
     dismiss: () => { dismissed.value = true },
-    check, start, stop,
+    check, start, stop, noteActivity,
   }
 }

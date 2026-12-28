@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { useApi } from '../composables/useApi'
 import { usePollingTask } from '../composables/usePollingTask'
 import DataTable from '../components/DataTable.vue'
@@ -11,12 +11,12 @@ import {
   type CapacitySeverity,
   type CapacitySnapshot,
 } from '../lib/capacityModel'
-import type { StatsResponse } from '../types'
 
 const api = useApi()
-const rawMetrics = ref('')
-const stats = ref<StatsResponse | null>(null)
-const ingestBuffer = ref<{ pending_bytes: number; pending_count: number; max_bytes: number; used_pct: number; oldest_age_secs: number } | null>(null)
+const metrics = shallowRef(new Map<string, number>())
+const storageBytes = ref(0)
+const storageRows = ref(0)
+const ingestBuffer = ref<{ pending_bytes: number; used_pct: number; oldest_age_secs: number } | null>(null)
 const capacityHistory = ref<CapacitySnapshot[]>([])
 const loading = ref(false)
 const error = ref('')
@@ -33,12 +33,16 @@ function parseMetrics(text: string): Map<string, number> {
     if (!name || sample === undefined) continue
     const value = Number(sample)
     if (!Number.isFinite(value)) continue
-    values.set(name, (values.get(name) || 0) + value)
+    // Keep per-probe health separate. Summing other engines' timestamps hides stale data.
+    if (name === 'rush_engine_last_run_timestamp' || name === 'rush_ch_health_probe_valid') {
+      values.set(line.split(/\s/, 1)[0]!, value)
+    } else {
+      values.set(name, (values.get(name) || 0) + value)
+    }
   }
   return values
 }
 
-const metrics = computed(() => parseMetrics(rawMetrics.value))
 function metric(name: string): number { return metrics.value.get(name) || 0 }
 function optionalMetric(name: string): number | null { return metrics.value.get(name) ?? null }
 function positiveMetric(name: string): number | null {
@@ -49,8 +53,6 @@ function ratio(value: number | null, limit: number | null): number | null {
   return value !== null && limit !== null && limit > 0 ? value / limit : null
 }
 
-const storageBytes = computed(() => stats.value?.storage.reduce((sum, table) => sum + table.bytes_on_disk, 0) || 0)
-const storageRows = computed(() => stats.value?.storage.reduce((sum, table) => sum + table.total_rows, 0) || 0)
 const diskFree = computed(() => metric('rush_stats_disk_local_free_bytes'))
 const diskTotal = computed(() => metric('rush_stats_disk_local_total_bytes'))
 const diskUsedPct = computed<number | null>(() => optionalMetric('rush_ch_max_disk_used_pct')
@@ -82,7 +84,7 @@ const backgroundPoolSize = computed(() => positiveMetric('rush_ch_background_poo
 const backgroundPoolRatio = computed(() => ratio(metric('rush_ch_background_pool_task'), backgroundPoolSize.value))
 const maxParts = computed(() => metric('rush_ch_max_part_count_for_partition'))
 const partsDelayThreshold = computed(() => positiveMetric('rush_ch_parts_delay_threshold'))
-const spoolPct = computed(() => ingestBuffer.value?.used_pct || metric('rush_ingest_spool_bytes') / Math.max(1, ingestBuffer.value?.max_bytes || 1) * 100)
+const spoolPct = computed(() => ingestBuffer.value?.used_pct ?? 0)
 
 function recordCapacitySnapshot() {
   capacityHistory.value = appendCapacitySnapshot(capacityHistory.value, {
@@ -120,14 +122,32 @@ async function loadCapacity(rethrow: boolean, signal?: AbortSignal) {
   loading.value = true
   error.value = ''
   try {
-    const now = new Date()
-    const [metricText, currentStats, buffer] = await Promise.all([
-      api.getSystemMetrics(signal),
-      api.getStats({ time_range: { from: new Date(now.getTime() - 3600000).toISOString(), to: now.toISOString() } }, signal),
-      api.getIngestBuffer(signal),
+    const samples = parseMetrics(await api.getSystemMetrics(signal))
+    // Allow two missed 15-second stats ticks. Older servers may lack some gauges.
+    const age = Date.now() / 1000 - (samples.get('rush_engine_last_run_timestamp{engine="stats_engine"}') ?? 0)
+    const fresh = age >= -5 && age <= 45
+    const storageValid = samples.get('rush_ch_health_probe_valid{probe="storage_bytes"}') === 1
+      && samples.get('rush_ch_health_probe_valid{probe="storage_rows"}') === 1
+    const bytes = samples.get('rush_stats_storage_bytes')
+    const rows = samples.get('rush_stats_storage_rows')
+    const pending = samples.get('rush_ingest_spool_bytes')
+    const ratio = samples.get('rush_ingest_spool_utilization_ratio')
+    const oldest = samples.get('rush_ingest_spool_oldest_age_secs')
+    const [storage, buffer] = await Promise.all([
+      fresh && storageValid && bytes != null && rows != null
+        ? { bytes, rows }
+        : api.getStats({}, signal).then(({ storage }) => ({
+            bytes: storage.reduce((sum, table) => sum + table.bytes_on_disk, 0),
+            rows: storage.reduce((sum, table) => sum + table.total_rows, 0),
+          })),
+      fresh && pending != null && ratio != null && oldest != null
+        ? { pending_bytes: pending, used_pct: ratio * 100, oldest_age_secs: oldest }
+        : api.getIngestBuffer(signal),
     ])
-    rawMetrics.value = metricText
-    stats.value = currentStats
+    if (signal?.aborted) return
+    metrics.value = samples
+    storageBytes.value = storage.bytes
+    storageRows.value = storage.rows
     ingestBuffer.value = buffer
     refreshedAt.value = new Date()
     recordCapacitySnapshot()

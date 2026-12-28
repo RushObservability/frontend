@@ -401,11 +401,7 @@ async function livePoll({ signal }: PollingRunContext) {
       search: searchParam,
       group_by: groupByField.value || undefined,
     }
-    const summaryPromise = settleExploreRequest({
-      ...request,
-      include_rows: false,
-      include_summary: true,
-    }, signal)
+    // First paint still streams rows ahead of summaries. Live refreshes can update both together.
     const latencyPromise = isLogs
       ? Promise.resolve(null)
       : settleLatencyTimeseries({
@@ -418,7 +414,7 @@ async function livePoll({ signal }: PollingRunContext) {
     const response = await api.queryExplore({
       ...request,
       include_rows: true,
-      include_summary: false,
+      include_summary: true,
     }, signal)
     if (signal.aborted) return
 
@@ -434,15 +430,10 @@ async function livePoll({ signal }: PollingRunContext) {
     }
     applyExploreRowsResponse(response, isLogs)
 
-    const [summaryResult, latencyResult] = await Promise.all([summaryPromise, latencyPromise])
+    applyExploreSummaryResponse(response, isLogs)
+
+    const latencyResult = await latencyPromise
     if (signal.aborted) return
-    if ('response' in summaryResult) {
-      applyExploreSummaryResponse(summaryResult.response, isLogs)
-    } else {
-      api.error.value = null
-      exploreSummaryWarning.value = 'Summaries are temporarily unavailable. Results are still complete.'
-      histogramPhase.value = 'idle'
-    }
     if (latencyResult && 'response' in latencyResult) {
       latencyTimeseries.value = latencyResult.response.buckets as TimeseriesBucket[]
       latencyHeatmap.value = latencyResult.response.heatmap ?? []

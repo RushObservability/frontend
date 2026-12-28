@@ -157,3 +157,23 @@ test('expanded service charts retain thin strokes and synchronize the selected w
   await signals.getByRole('button', { name: 'Reset zoom' }).click()
   await expect(requests.locator('.ts-axis-label--bottom')).toHaveText(originalTicks)
 })
+
+test('service tabs reuse the briefing for matching modes only', async ({ page }) => {
+  await page.clock.install()
+  await stub(page)
+  const reads: string[] = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (/\/services\/(endpoints|errors)$/.test(url.pathname)) reads.push(url.searchParams.get('mode')!)
+  })
+  await page.goto('/services/payments')
+  await expect.poll(() => reads.length).toBe(2)
+  await page.clock.fastForward(3_000)
+  await page.getByRole('tab', { name: 'Endpoints' }).click()
+  await expect(page.getByText('No HTTP endpoints in this window')).toBeVisible()
+  await page.getByRole('button', { name: 'Operations', exact: true }).click()
+  await expect(page.getByText('No operations in this window')).toBeVisible()
+  await page.getByRole('button', { name: 'Top Errors', exact: true }).click()
+  await expect(page.getByText('No errors in this window')).toBeVisible()
+  expect(reads.sort()).toEqual(['endpoint', 'operation', 'server'])
+})

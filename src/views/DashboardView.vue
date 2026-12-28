@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, computed, watch } from 'vue'
+import { ref, nextTick, onMounted, onUnmounted, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import { useAuth } from '../composables/useAuth'
@@ -140,6 +140,7 @@ function setWindow(range: DashboardRange | null, minutes = dashMinutes.value) {
   exactRange.value = range
   if (invalidRange.value) {
     refreshLoop.stop()
+    deferredPanels?.disconnect()
     widgetRefreshController?.abort()
     return
   }
@@ -329,6 +330,7 @@ onMounted(async () => {
 onUnmounted(() => {
   disposed = true
   widgetRefreshGeneration++
+  deferredPanels?.disconnect()
   widgetRefreshController?.abort()
   refreshLoop.stop()
 })
@@ -363,7 +365,43 @@ async function loadDeploys() {
 }
 
 async function loadAllWidgetData() {
+  await nextTick() // Measure the new grid after loading or restoring a dashboard.
   await refreshAllWidgetData(false)
+}
+
+let deferredPanels: IntersectionObserver | undefined
+
+// Use one window for the whole refresh, including panels reached later by scrolling.
+function panelsInView(widgets: Widget[], context: WidgetRefreshContext, signal: AbortSignal) {
+  deferredPanels?.disconnect()
+  deferredPanels = undefined
+  if (tvMode.value || !gridRef.value || typeof IntersectionObserver === 'undefined') return widgets
+
+  const margin = 250
+  const deferred = new Map<Element, Widget>()
+  const cells = gridRef.value.querySelectorAll<HTMLElement>(':scope > .widget-cell')
+  const visible = widgets.filter((widget, i) => {
+    const cell = cells[i]
+    if (!cell || cell.querySelector('dialog[open]')) return true
+    const rect = cell.getBoundingClientRect()
+    if (rect.bottom >= -margin && rect.top <= window.innerHeight + margin) return true
+    deferred.set(cell, widget)
+    return false
+  })
+  if (deferred.size) {
+    deferredPanels = new IntersectionObserver((entries, observer) => {
+      if (disposed || signal.aborted || context.generation !== widgetRefreshGeneration || invalidRange.value) return
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue
+        observer.unobserve(entry.target)
+        const widget = deferred.get(entry.target)
+        deferred.delete(entry.target)
+        if (widget && dashboard.value?.widgets.includes(widget)) loadSingleWidget(widget, false, signal, context)
+      }
+    }, { rootMargin: `${margin}px 0px` })
+    for (const cell of deferred.keys()) deferredPanels.observe(cell)
+  }
+  return visible
 }
 
 async function refreshAllWidgetData(rethrow: boolean, signal?: AbortSignal) {
@@ -376,7 +414,10 @@ async function refreshAllWidgetData(rethrow: boolean, signal?: AbortSignal) {
   if (widgetRefreshRequest && widgetRefreshScope === scope && !widgetRefreshController?.signal.aborted) return widgetRefreshRequest
   widgetRefreshController?.abort()
   const controller = new AbortController()
-  const context = { generation: ++widgetRefreshGeneration, variables, minutes, range }
+  const now = Date.now()
+  const context = { generation: ++widgetRefreshGeneration, variables, minutes, range: range ?? {
+    from: new Date(now - minutes * 60_000).toISOString(), to: new Date(now).toISOString(),
+  } }
   const onAbort = () => controller.abort(signal?.reason)
   signal?.addEventListener('abort', onAbort, { once: true })
   if (widgetRefreshScope !== scope) {
@@ -386,7 +427,8 @@ async function refreshAllWidgetData(rethrow: boolean, signal?: AbortSignal) {
   widgetRefreshScope = scope
   widgetRefreshController = controller
   const run = (async () => {
-    await Promise.all(widgets.map(widget => loadSingleWidget(widget, rethrow, controller.signal, context)))
+    const visible = panelsInView(widgets, context, controller.signal)
+    await Promise.all(visible.map(widget => loadSingleWidget(widget, rethrow, controller.signal, context)))
     if (!disposed && !controller.signal.aborted && context.generation === widgetRefreshGeneration) lastRefreshedAt.value = new Date()
   })()
   widgetRefreshRequest = run
@@ -394,10 +436,7 @@ async function refreshAllWidgetData(rethrow: boolean, signal?: AbortSignal) {
     await run
   } finally {
     signal?.removeEventListener('abort', onAbort)
-    if (widgetRefreshRequest === run) {
-      widgetRefreshRequest = null
-      widgetRefreshController = null
-    }
+    if (widgetRefreshRequest === run) widgetRefreshRequest = null
   }
 }
 
@@ -431,6 +470,8 @@ function setRefresh(secs: number, updateUrl = true) {
     router.replace({ query: { ...route.query, refresh: String(secs) }, hash: route.hash })
   }
   refreshLoop.stop()
+  // Stopping an in-flight poll also cancels its deferred panels. Re-arm them for scrolling.
+  if (updateUrl && widgetRefreshController?.signal.aborted) void loadAllWidgetData()
   if (secs > 0 && !exactRange.value && !invalidRange.value) {
     refreshLoop.setIntervalMs(secs * 1000)
     refreshLoop.start()
@@ -626,7 +667,7 @@ function widgetStyle(widget: Widget) {
             {{ opt.label }}
           </option>
         </select>
-        <button class="refresh-now" title="Refresh all widgets now" aria-label="Refresh all widgets now" @click="loadAllWidgetData">
+        <button class="refresh-now" title="Refresh dashboard now" aria-label="Refresh dashboard now" @click="loadAllWidgetData">
           <svg viewBox="0 0 16 16" width="15" height="15" stroke="currentColor" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2v4h-4M14 6a6 6 0 1 0 0 4"/></svg>
         </button>
       </div>

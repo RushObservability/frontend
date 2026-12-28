@@ -103,6 +103,7 @@ function scheduleIdleCheck() {
 watch([isAuthenticated, sessionIdleDeadlineMs], scheduleIdleCheck, { immediate: true })
 
 function onSessionActivity() {
+  apiAvailability.noteActivity()
   if (!isAuthenticated.value || document.visibilityState === 'hidden') return
   const now = Date.now()
   if (sessionIdleDeadlineMs.value !== null && now >= sessionIdleDeadlineMs.value) {

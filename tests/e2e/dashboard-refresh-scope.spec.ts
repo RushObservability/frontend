@@ -73,3 +73,45 @@ test('a time change is queried even while the initial widgets are pending', asyn
   state.release()
   await expect(page.getByText('111', { exact: true })).toBeVisible()
 })
+
+async function longDashboard(page: Page) {
+  const state = await stub(page)
+  await page.route('**/api/v1/dashboards/scope', route => route.fulfill({ json: {
+    id: 'scope', name: 'Long dashboard', visibility: 'tenant', variables: [],
+    widgets: ['A', 'B'].map((id, i) => ({
+      id, title: 'Requests ' + id, widget_type: 'counter', display_config: {},
+      query_config: { source: 'spans', filters: [{ field: 'service_name', op: '=', value: id }] },
+      position: { col: 1, row: 1 + i * 30, col_span: 6, row_span: 3 },
+    })),
+  } }))
+  await page.goto('/dashboards/scope')
+  await expect(page.getByText('111', { exact: true })).toBeVisible()
+  return state
+}
+
+test('offscreen panels load on scroll using the latest refresh window', async ({ page }) => {
+  const state = await longDashboard(page)
+  await page.locator('.tp-trigger').click()
+  await page.getByRole('button', { name: 'Last 6h', exact: true }).click()
+  await expect.poll(() => state.requests.length).toBe(2)
+  expect(state.requests.map(q => q.filters[0]!.value)).toEqual(['A', 'A'])
+  await page.locator('.widget-cell').last().scrollIntoViewIfNeeded()
+  await expect(page.getByText('222', { exact: true })).toBeVisible()
+  expect(state.requests.map(q => q.filters[0]!.value)).toEqual(['A', 'A', 'B'])
+  expect(state.requests[2]!.time_range).toEqual(state.requests[1]!.time_range)
+})
+
+test('disabling a pending dashboard poll keeps offscreen panels available', async ({ page }) => {
+  await page.clock.install()
+  const state = await longDashboard(page)
+  const interval = page.getByLabel('Auto-refresh interval')
+  await interval.selectOption('30')
+  state.holdNext()
+  await page.clock.fastForward(31_000)
+  await expect.poll(() => state.requests.length).toBe(2)
+  await interval.selectOption('0')
+  state.release()
+  await page.locator('.widget-cell').last().scrollIntoViewIfNeeded()
+  await expect(page.getByText('222', { exact: true })).toBeVisible()
+  expect(state.requests.filter(q => q.filters[0]!.value === 'B')).toHaveLength(1)
+})
