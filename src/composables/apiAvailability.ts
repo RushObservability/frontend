@@ -137,13 +137,26 @@ export function createApiAvailabilityMonitor() {
     }
   }
 
-  function start() {
+  function start(initialSession?: Promise<boolean>) {
     if (active) return
     active = true
     window.addEventListener('online', onConnectionChange)
     window.addEventListener('offline', onConnectionChange)
     document.addEventListener('visibilitychange', onVisibilityChange)
-    void check()
+    if (!initialSession || navigator.onLine === false) {
+      void check()
+      return
+    }
+    // A valid /auth/me response also proves reachability. Probe independently
+    // if startup hangs, fails, or the user has no session.
+    schedule(TIMEOUT_MS)
+    void initialSession.then(authenticated => {
+      if (!active || pending || failures || lastSuccess) return
+      if (authenticated) {
+        lastSuccess = Date.now()
+        schedule(HEALTHY_INTERVAL_MS)
+      } else void check()
+    }, () => check())
   }
 
   function stop() {

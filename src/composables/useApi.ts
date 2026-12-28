@@ -379,9 +379,9 @@ async function executeApiRequest<T>(path: string, requestOptions?: ApiRequestOpt
       // Only caller-cancellable search surfaces opt into latest-request-wins.
       // Other views intentionally issue different queries to the same route in
       // parallel (for example, one request per correlated service).
-      // PromQL callers own cancellation. Parallel metric-browser sparklines
-      // share this endpoint and must not supersede different expressions.
-      supersedeKey: options?.signal && workload !== 'dashboard' && path !== QUERY_ENDPOINT
+      // PromQL and timeseries callers own cancellation. Independent chart
+      // batches can share a signal and must not supersede one another.
+      supersedeKey: options?.signal && workload !== 'dashboard' && path !== QUERY_ENDPOINT && path !== '/query/timeseries'
         ? analyticsSupersessionKey(path, method, options?.body)
         : undefined,
       ttlMs: path === QUERY_ENDPOINT ? 0 : workload === 'dashboard' ? 2_000 : 1_500,
@@ -570,7 +570,7 @@ export function useApi() {
 
   async function queryTimeseries(req: {
     time_range: { from: string; to: string }
-    filters: Filter[]
+    filters: (Filter | { field: 'service_name'; op: 'IN'; value: string[] })[]
     interval?: string
     group_by?: string
     search?: string

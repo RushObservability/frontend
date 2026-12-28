@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { straightLinePath, straightAreaPath, type Pt } from '../lib/chart'
 import { useRouter } from 'vue-router'
 import { useApi } from '../composables/useApi'
@@ -45,8 +45,10 @@ const refreshLoop = usePollingTask({
   },
 })
 
+watch(showEdit, loadChannels, { once: true })
+
 onMounted(async () => {
-  await Promise.all([loadSlo(), loadChannels()])
+  await loadSlo()
   loading.value = false
   if (slo.value) loadChartData()
   refreshLoop.start()

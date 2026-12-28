@@ -71,3 +71,24 @@ test('saves recurring UTC exclusions and shows the applied budget breakdown', as
   await expect(panel.getByRole('rowgroup').first()).toContainText('Start (UTC)')
   await expect(panel.getByRole('status')).toHaveCount(0)
 })
+
+test('the SLO list defers notification channels until the form opens', async ({ page }) => {
+  let channels = 0
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/channels')) channels++
+    const json = {
+      '/api/v1/auth/me': { user: { id: 'operator', username: 'operator', role: 'admin' } },
+      '/api/v1/tenants': { tenants: [{ id: 'default', name: 'default', enabled: true }] },
+      '/api/v1/slos': { slos: [] },
+      '/api/v1/channels': { channels: [{ id: 'oncall', name: 'On call', channel_type: 'webhook' }] },
+    }[path] ?? {}
+    return route.fulfill({ json })
+  })
+  await page.goto('/slos')
+  await expect(page.getByText('No SLOs defined')).toBeVisible()
+  expect(channels).toBe(0)
+  await page.getByRole('button', { name: 'New SLO' }).click()
+  await expect(page.getByText('On call')).toBeVisible()
+  expect(channels).toBe(1)
+})

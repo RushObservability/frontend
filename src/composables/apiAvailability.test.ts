@@ -32,6 +32,20 @@ describe('API availability', () => {
     vi.unstubAllGlobals()
   })
 
+  it('uses a successful session lookup until the next healthy probe', async () => {
+    monitor.start(Promise.resolve(true))
+    await vi.advanceTimersByTimeAsync(14_999)
+    expect(fetchMock).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('probes independently if the initial session lookup stalls', async () => {
+    monitor.start(new Promise<boolean>(() => {}))
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
   it.each([401, 403, 429])('treats HTTP %s as reachable without sending session credentials', async status => {
     fetchMock.mockImplementation(async () => new Response('', { status }))
     monitor.start()

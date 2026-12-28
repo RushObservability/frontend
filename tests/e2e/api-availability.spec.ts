@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
 
 async function stubApi(page: Page) {
-  const state = { down: true, probeCount: 0, failOnce: false, status: 503, ordinaryFailure: false }
+  const state = { down: true, probeCount: 0, sessionCount: 0, failOnce: false, status: 503, ordinaryFailure: false }
   await page.route('**/api/v1/**', async route => {
     const path = new URL(route.request().url()).pathname
     const probe = path === '/api/v1/auth/me' && route.request().headers().accept === 'application/json'
@@ -12,7 +12,10 @@ async function stubApi(page: Page) {
       return
     }
     let body: unknown = { services: [], views: [], channels: [], series: [], values: [], keys: [], groups: [], users: [], links: [], skills: [], providers: [], mappings: [], sessions: [] }
-    if (path === '/api/v1/auth/me') body = { user: { id: 'api-test', username: 'tester', role: 'admin' } }
+    if (path === '/api/v1/auth/me') {
+      state.sessionCount++
+      body = { user: { id: 'api-test', username: 'tester', role: 'admin' } }
+    }
     if (path === '/api/v1/tenants') body = { tenants: [{ id: 'default', name: 'default', enabled: true }] }
     if (state.ordinaryFailure && path === '/api/v1/profiles/series') {
       await route.fulfill({ status: 503, body: 'Unavailable' })
@@ -46,6 +49,8 @@ test('shows on login, traps keyboard focus, and closes automatically on recovery
 test('retry recovers in place on an authenticated page', async ({ page }) => {
   const state = await stubApi(page)
   await page.goto('/profiles?service=articles')
+  await expect.poll(() => state.sessionCount).toBe(1)
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
   const dialog = page.getByRole('dialog', { name: 'API unavailable' })
   await expect(dialog).toBeVisible()
   state.down = false
@@ -85,10 +90,12 @@ test('an individual failed query does not make the API unavailable', async ({ pa
   const state = await stubApi(page)
   state.down = false
   state.ordinaryFailure = true
+  const request = page.waitForResponse('**/api/v1/profiles/series**')
   await page.goto('/profiles')
+  expect((await request).status()).toBe(503)
   await expect(page.getByRole('dialog', { name: 'API unavailable' })).not.toBeVisible()
-  await expect.poll(() => state.probeCount).toBeGreaterThan(0)
   await expect(page).toHaveURL(/\/profiles/)
+  expect(state.probeCount).toBe(0)
 })
 
 test('browser offline state is explained and recovers when the network returns', async ({ page, context }) => {
@@ -108,7 +115,8 @@ test('detects an outage while an authenticated page is already open', async ({ p
   const state = await stubApi(page)
   state.down = false
   await page.goto('/profiles?service=articles')
-  await expect.poll(() => state.probeCount).toBeGreaterThan(0)
+  await expect.poll(() => state.sessionCount).toBe(1)
+  expect(state.probeCount).toBe(0)
   state.down = true
   const dialog = page.getByRole('dialog', { name: 'API unavailable' })
   await expect(dialog).toBeVisible({ timeout: 22_000 })

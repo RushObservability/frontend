@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import { useAuth } from '../composables/useAuth'
@@ -32,8 +32,10 @@ const refreshLoop = usePollingTask({
   },
 })
 
+watch(showForm, loadChannels, { once: true })
+
 onMounted(async () => {
-  await Promise.all([loadSlos(), loadChannels()])
+  await loadSlos()
   // Live refresh so error/total counts and state track the engine's evaluations.
   refreshLoop.start()
 })

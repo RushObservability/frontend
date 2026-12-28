@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import { useAuth } from '../composables/useAuth'
 import { usePollingTask } from '../composables/usePollingTask'
 import type { NotificationChannel, AnomalyRule, AnomalyEventWithRule, TimeseriesBucket } from '../types'
-import { metricSelector } from '../lib/promqlNames'
+import { detectorQueries } from '../lib/anomalyQueries'
 import { matchMetricNames } from '../lib/metricPattern'
 import { settleWithLimit } from '../lib/settleWithLimit'
 import { MAX_CHART_SERIES } from '../lib/chart'
@@ -19,7 +19,6 @@ const { canWrite } = useAuth()
 // ═══ Types ═══
 interface MetricMonitor {
   name: string
-  query: string
   timestamps: number[]
   values: number[]
   labels?: Record<string, string>
@@ -48,37 +47,24 @@ interface AnomalyConfig {
 // ═══ Constants ═══
 const MAX_MONITORS = 20
 const LIVE_INTERVAL = 30_000
-// Each detector fetch can issue up to MAX_MONITORS range queries.
 const DETECTOR_FETCH_CONCURRENCY = 4
-const COUNTER_SUFFIXES = ['_total', '_count', '_sum', '_bucket', '_created']
-
-const TIME_RANGES = [
-  { label: '1h', seconds: 3600, step: 15 },
-  { label: '3h', seconds: 10800, step: 30 },
-  { label: '6h', seconds: 21600, step: 60 },
-  { label: '12h', seconds: 43200, step: 120 },
-  { label: '24h', seconds: 86400, step: 300 },
-  { label: '3d', seconds: 259200, step: 900 },
-  { label: '7d', seconds: 604800, step: 1800 },
-] as const
+// query-api keeps the top 24 groups in each timeseries response.
+const SERVICES_PER_QUERY = 24
 
 // ═══ State ═══
-const allMetricNames = ref<string[]>([])
-const metricsLoading = ref(false)
+let metricNames: Promise<string[]> | undefined
 const cursorFraction = ref<number | null>(null)
 
 const savedConfigs = ref<AnomalyConfig[]>([])
 const configData = ref<Record<string, MetricMonitor[]>>({})
 const configErrors = ref<Record<string, string>>({})
-const patternController = new AbortController()
+let chartController: AbortController | undefined
 const configsLoaded = ref(false)
 const expandedDetectorIds = ref<Set<string>>(new Set())
 const detectorDataLoading = ref<Set<string>>(new Set())
 
 const liveMode = ref(true)
 const liveRefreshing = ref(false)
-// @ts-ignore used for future feature
-const historicalRange = ref(0) // index into TIME_RANGES, default 1h
 const channels = ref<NotificationChannel[]>([])
 
 // ═══ Top-level tabs (like alerts) ═══
@@ -87,7 +73,6 @@ const validTabs: Tab[] = ['anomalous', 'history', 'monitors']
 const initTab = validTabs.includes(route.query.tab as Tab) ? (route.query.tab as Tab) : 'anomalous'
 const activeTab = ref<Tab>(initTab)
 const serverEvents = ref<AnomalyEventWithRule[]>([])
-const serverEventsLoaded = ref(false)
 const serverEventsLoading = ref(false)
 const serverEventsError = ref(false)
 type HistoryStateFilter = 'all' | 'fired' | 'resolved'
@@ -130,9 +115,6 @@ function setHistoryStateFilter(filter: HistoryStateFilter) {
 function setTab(tab: Tab) {
   activeTab.value = tab
   router.replace({ query: { ...route.query, tab } })
-  if (tab === 'history' && !serverEventsLoaded.value) {
-    loadServerEvents()
-  }
 }
 
 function anomalyBubbleUpUrl(ev: AnomalyEventWithRule): string {
@@ -154,25 +136,8 @@ async function loadServerEvents() {
     serverEvents.value = []
     serverEventsError.value = true
   } finally {
-    serverEventsLoaded.value = true
     serverEventsLoading.value = false
   }
-}
-
-// ═══ Metric helpers ═══
-function isCounter(name: string): boolean {
-  return COUNTER_SUFFIXES.some(s => name.endsWith(s))
-}
-
-function buildQuery(name: string, labels?: string[]): string {
-  const selector = metricSelector(name)
-  if (labels?.length) {
-    const by = labels.join(', ')
-    return isCounter(name)
-      ? `sum by (${by})(rate(${selector}[5m]))`
-      : `sum by (${by})(${selector})`
-  }
-  return isCounter(name) ? `sum(rate(${selector}[5m]))` : `sum(${selector})`
 }
 
 // ═══ EWMA anomaly detection ═══
@@ -330,127 +295,68 @@ async function saveEdit() {
 }
 
 // ═══ Data fetching ═══
-async function fetchMetrics(names: string[], labels?: string[], rangeIdx?: number, signal?: AbortSignal): Promise<MetricMonitor[]> {
-  const range = rangeIdx !== undefined ? TIME_RANGES[rangeIdx]! : TIME_RANGES[0]!
-  const end = Math.floor(Date.now() / 1000)
-  const start = end - range.seconds
-  const step = range.step
-  const hasLabels = labels && labels.length > 0
-
-  const results = await Promise.allSettled(
-    names.map(async (name): Promise<MetricMonitor[]> => {
-      const query = buildQuery(name, labels)
-      const resp = await api.promQueryRange(query, start, end, step, undefined, signal)
-      if (!resp.result.length) return []
-
-      if (hasLabels) {
-        const monitors: MetricMonitor[] = []
-        for (const series of resp.result) {
-          // Drop the last point — it may be a partial minute with incomplete data
-          const raw = series.values.slice(0, -1)
-          const timestamps = raw.map(([ts]) => ts * 1000)
-          const values = raw.map(([, v]) => parseFloat(v))
-          if (values.length < 3) continue
-          const seriesLabels: Record<string, string> = {}
-          for (const l of labels) {
-            seriesLabels[l] = series.metric[l] || ''
-          }
-          monitors.push({ name, query, timestamps, values, labels: seriesLabels })
-        }
-        return monitors
-      }
-
-      const series = resp.result[0]!
-      // Drop the last point — it may be a partial minute with incomplete data
+async function fetchMetrics(config: AnomalyConfig, end: number, signal: AbortSignal): Promise<MetricMonitor[]> {
+  if (!config.pattern) return []
+  metricNames ??= api.promLabelValues('__name__').catch(error => {
+    metricNames = undefined
+    throw error
+  })
+  const names = await matchMetricNames(config.pattern, await metricNames, MAX_MONITORS, signal)
+  const queries = detectorQueries(names, config.splitLabels)
+  const groups = await Promise.all(queries.map(async group => {
+    const { result } = await api.promQueryRange(group.query, end - 3600, end, 15, undefined, signal)
+    const monitors: MetricMonitor[] = []
+    for (const series of result) {
+      const name = group.names.length === 1 ? group.names[0]! : series.metric.__name__
+      if (!name || !group.names.includes(name)) continue
+      // The last sample can still be in progress.
       const raw = series.values.slice(0, -1)
-      const timestamps = raw.map(([ts]) => ts * 1000)
-      const values = raw.map(([, v]) => parseFloat(v))
-      if (values.length < 3) return []
-      return [{ name, query, timestamps, values }]
-    })
-  )
-
-  if (signal) {
-    const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
-    if (failure) throw failure.reason
-  }
-
-  return results
-    .filter((r): r is PromiseFulfilledResult<MetricMonitor[]> =>
-      r.status === 'fulfilled')
-    .flatMap(r => r.value)
-}
-
-async function loadMetricNames() {
-  metricsLoading.value = true
-  try {
-    allMetricNames.value = await api.promLabelValues('__name__')
-  } catch (e) {
-    console.error('Failed to load metric names:', e)
-  } finally {
-    metricsLoading.value = false
-  }
-}
-
-async function fetchApmConfigData(config: AnomalyConfig, rangeIdx?: number, signal?: AbortSignal) {
-  if (!config.serviceName) { configData.value[config.id] = []; return }
-  const range = rangeIdx !== undefined ? TIME_RANGES[rangeIdx]! : TIME_RANGES[0]!
-  const to = new Date()
-  const from = new Date(to.getTime() - range.seconds * 1000)
-  const interval = range.seconds <= 3600 ? '1m' : range.seconds <= 21600 ? '5m' : '15m'
-  try {
-    const resp = await api.queryTimeseries({
-      time_range: { from: from.toISOString(), to: to.toISOString() },
-      filters: [{ field: 'service_name', op: '=', value: config.serviceName }],
-      interval,
-    }, undefined, signal)
-    const buckets = (resp.buckets || []) as TimeseriesBucket[]
-    if (!buckets.length) { configData.value[config.id] = []; return }
-    // Drop the last bucket — it may be a partial minute with incomplete data
-    const trimmed = buckets.slice(0, -1)
-    const timestamps = trimmed.map(b => new Date(b.bucket).getTime())
-    let values: number[]
-    switch (config.apmMetric) {
-      case 'error_rate': values = trimmed.map(b => b.error_count); break
-      case 'p50': values = trimmed.map(b => b.p50_ms); break
-      case 'p95': values = trimmed.map(b => b.p95_ms); break
-      case 'p99': values = trimmed.map(b => b.p99_ms); break
-      default: values = trimmed.map(b => b.count)
+      if (raw.length < 3) continue
+      monitors.push({
+        name,
+        timestamps: raw.map(([ts]) => ts * 1000),
+        values: raw.map(([, v]) => parseFloat(v)),
+        labels: config.splitLabels && Object.fromEntries(config.splitLabels.map(key => [key, series.metric[key] || ''])),
+      })
     }
-    if (values.length < 3) { configData.value[config.id] = []; return }
-    const name = `${config.serviceName}:${config.apmMetric}`
-    configData.value[config.id] = [{ name, query: `apm:${name}`, timestamps, values }]
-  } catch (error) {
-    if (signal?.aborted) return
-    configData.value[config.id] = []
-    if (signal) throw error
-  }
+    return monitors
+  }))
+  return groups.flat().sort((a, b) => names.indexOf(a.name) - names.indexOf(b.name))
 }
 
-async function fetchConfigData(config: AnomalyConfig, rangeIdx?: number, signal?: AbortSignal) {
-  delete configErrors.value[config.id]
-  if (config.source === 'apm') {
-    await fetchApmConfigData(config, rangeIdx, signal)
-    return
+async function fetchServices(configs: AnomalyConfig[], end: number, signal: AbortSignal) {
+  const services = [...new Set(configs.map(c => c.serviceName))]
+  const response = await api.queryTimeseries({
+    time_range: { from: new Date((end - 3600) * 1000).toISOString(), to: new Date(end * 1000).toISOString() },
+    filters: [{ field: 'service_name', op: 'IN', value: services }],
+    group_by: 'service_name',
+    interval: '1m',
+  }, undefined, signal)
+  if (!response.grouped || response.truncated) throw new Error('Incomplete service timeseries.')
+  const byService = new Map<string, TimeseriesBucket[]>()
+  for (const row of response.buckets) {
+    if (!('group_key' in row) || typeof row.group_key !== 'string') continue
+    const rows = byService.get(row.group_key)
+    if (rows) rows.push(row)
+    else byService.set(row.group_key, [row])
   }
-  if (!config.pattern) {
-    configData.value[config.id] = []
-    return
+  if (signal.aborted) return
+  for (const config of configs) {
+    const rows = byService.get(config.serviceName)?.slice(0, -1) ?? []
+    const values = rows.map(row => {
+      switch (config.apmMetric) {
+        case 'error_rate': return row.error_count
+        case 'p50': return row.p50_ms
+        case 'p95': return row.p95_ms
+        case 'p99': return row.p99_ms
+        default: return row.count
+      }
+    })
+    configData.value[config.id] = rows.length < 3 ? [] : [{
+      name: `${config.serviceName}:${config.apmMetric}`, values,
+      timestamps: rows.map(row => new Date(row.bucket).getTime()),
+    }]
   }
-  try {
-    const names = await matchMetricNames(config.pattern, allMetricNames.value, MAX_MONITORS, signal ?? patternController.signal)
-    if (!names.length) { configData.value[config.id] = []; return }
-    configData.value[config.id] = await fetchMetrics(names, config.splitLabels?.length ? config.splitLabels : undefined, rangeIdx, signal)
-  } catch (error) {
-    if (signal?.aborted || patternController.signal.aborted) return
-    configData.value[config.id] = []
-    configErrors.value[config.id] = error instanceof Error ? error.message : 'Could not match the detector metric pattern.'
-    if (signal) throw error
-  }
-}
-
-function activeRangeIdx(): number | undefined {
-  return undefined
 }
 
 // ═══ Chart computation ═══
@@ -597,27 +503,72 @@ function isDetectorExpanded(id: string): boolean {
   return expandedDetectorIds.value.has(id)
 }
 
-async function toggleDetectorSignal(config: AnomalyConfig) {
+function toggleDetectorSignal(config: AnomalyConfig) {
   const next = new Set(expandedDetectorIds.value)
-  if (next.has(config.id)) {
-    next.delete(config.id)
-    expandedDetectorIds.value = next
-    return
-  }
-  next.add(config.id)
+  if (next.has(config.id)) next.delete(config.id)
+  else next.add(config.id)
   expandedDetectorIds.value = next
-  if (Object.prototype.hasOwnProperty.call(configData.value, config.id) && !configErrors.value[config.id]) return
-  const loading = new Set(detectorDataLoading.value)
-  loading.add(config.id)
-  detectorDataLoading.value = loading
-  try {
-    await fetchConfigData(config, activeRangeIdx())
-  } finally {
-    const finished = new Set(detectorDataLoading.value)
-    finished.delete(config.id)
-    detectorDataLoading.value = finished
-  }
 }
+
+const chartUpdatedAt = new Map<string, number>()
+
+async function loadVisibleCharts(pollSignal?: AbortSignal) {
+  chartController?.abort()
+  chartController = new AbortController()
+  const signal = pollSignal ? AbortSignal.any([pollSignal, chartController.signal]) : chartController.signal
+  const visible = activeTab.value === 'anomalous' ? anomalousConfigs.value
+    : activeTab.value === 'monitors' ? filteredDetectors.value.filter(c => isDetectorExpanded(c.id)) : []
+  const now = Date.now()
+  const pending = visible.filter(c => pollSignal || !chartUpdatedAt.has(c.id) || now - chartUpdatedAt.get(c.id)! >= LIVE_INTERVAL)
+  detectorDataLoading.value = new Set(pending.map(c => c.id))
+  if (!pending.length) return
+  const end = Math.floor(now / 1000)
+  const jobs: AnomalyConfig[][] = []
+  const services = new Map<string, AnomalyConfig[]>()
+  for (const config of pending) {
+    if (config.source !== 'apm') jobs.push([config])
+    else if (config.serviceName) {
+      const group = services.get(config.serviceName)
+      if (group) group.push(config)
+      else services.set(config.serviceName, [config])
+    }
+  }
+  const groups = [...services.values()]
+  for (let i = 0; i < groups.length; i += SERVICES_PER_QUERY) {
+    jobs.push(groups.slice(i, i + SERVICES_PER_QUERY).flat())
+  }
+  const results = await settleWithLimit(jobs, DETECTOR_FETCH_CONCURRENCY, async configs => {
+    if (signal.aborted) return
+    try {
+      const config = configs[0]!
+      if (config.source === 'apm') await fetchServices(configs, end, signal)
+      else {
+        const data = await fetchMetrics(config, end, signal)
+        if (!signal.aborted) configData.value[config.id] = data
+      }
+      if (signal.aborted) return
+      for (const c of configs) {
+        delete configErrors.value[c.id]
+        chartUpdatedAt.set(c.id, now)
+      }
+    } catch (error) {
+      if (signal.aborted) return
+      for (const c of configs) {
+        chartUpdatedAt.delete(c.id)
+        configErrors.value[c.id] = error instanceof Error ? error.message : 'Could not load detector data.'
+      }
+      throw error
+    } finally {
+      if (!signal.aborted) for (const c of configs) detectorDataLoading.value.delete(c.id)
+    }
+  })
+  const failure = results.find(result => result.status === 'rejected')
+  if (pollSignal && !signal.aborted && failure) throw failure.reason
+}
+
+watch([activeTab, serviceFilter, expandedDetectorIds, detectorStateFilter, detectorSearch], () => {
+  void loadVisibleCharts()
+})
 
 // ═══ Live mode ═══
 function toggleLive() {
@@ -631,32 +582,15 @@ function toggleLive() {
 }
 
 async function refreshAll({ signal }: { signal: AbortSignal }) {
-  if (refreshRequest) return refreshRequest
-  const run = (async () => {
   liveRefreshing.value = true
   try {
-    // Re-load rule states from API so anomalous tab reflects engine state changes
     await loadConfigs(true, signal)
-    // Fetch chart data for all configs visible on the anomalous tab (active + recently triggered)
-    const visible = anomalousConfigs.value
-    if (visible.length) {
-      const results = await settleWithLimit(visible, DETECTOR_FETCH_CONCURRENCY, c => fetchConfigData(c, activeRangeIdx(), signal))
-      const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
-      if (failure) throw failure.reason
-    }
+    if (!signal.aborted) await loadVisibleCharts(signal)
   } finally {
     liveRefreshing.value = false
   }
-  })()
-  refreshRequest = run
-  try {
-    await run
-  } finally {
-    if (refreshRequest === run) refreshRequest = null
-  }
 }
 
-let refreshRequest: Promise<void> | null = null
 const liveLoop = usePollingTask({ category: 'anomaly', intervalMs: LIVE_INTERVAL, run: refreshAll })
 
 // ═══ Manual alert sending ═══
@@ -993,27 +927,28 @@ function onDocClick(e: MouseEvent) {
 }
 
 // ═══ Lifecycle ═══
+let channelsLoaded = false
+watch(activeTab, async tab => {
+  if (tab !== 'monitors' || channelsLoaded) return
+  try {
+    channels.value = (await api.listChannels()).channels
+    channelsLoaded = true
+  } catch { /* retry on the next visit */ }
+}, { immediate: true })
+
 onMounted(async () => {
   document.addEventListener('click', onDocClick)
+  void loadServerEvents()
   await loadConfigs()
-  await Promise.all([loadMetricNames(), loadServerEvents()])
-  try {
-    const resp = await api.listChannels()
-    channels.value = resp.channels
-  } catch {
-    channels.value = []
-  }
-  // Fetch chart data only for detectors currently firing. Detector inventory
-  // charts are loaded on demand to keep the page focused and fast.
-  const visible = anomalousConfigs.value
-  if (visible.length) {
-    await settleWithLimit(visible, DETECTOR_FETCH_CONCURRENCY, c => fetchConfigData(c))
-  }
-  liveLoop.start()
+  if (disposed) return
+  await loadVisibleCharts()
+  if (liveMode.value && !disposed) liveLoop.start()
 })
 
+let disposed = false
 onUnmounted(() => {
-  patternController.abort()
+  disposed = true
+  chartController?.abort()
   document.removeEventListener('click', onDocClick)
   liveLoop.stop()
 })

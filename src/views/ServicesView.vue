@@ -36,7 +36,6 @@ const graphMinutes = useTimeRangePreference()
 const graphLoading = ref(false)
 
 // Catalog state
-const catalogLoading = ref(false)
 const catalogMinutes = graphMinutes
 const namesLoaded = ref(false)
 
@@ -59,23 +58,10 @@ onMounted(async () => {
       namesLoaded.value = true
     } catch { /* ignore */ }
   }
-  // Heavy call — stats load in background
-  loadCatalogMetrics()
   if (viewMode.value === 'funnels') loadFunnels()
+  else loadGraphData()
+  if (viewMode.value === 'graph') graphLoop.start()
 })
-
-async function loadCatalogMetrics() {
-  catalogLoading.value = true
-  try {
-    const result = await api.serviceGraph(catalogMinutes.value)
-    graphNodes.value = result.nodes
-    graphEdges.value = result.edges
-  } catch {
-    // fallback
-  } finally {
-    catalogLoading.value = false
-  }
-}
 
 // Whether we've loaded stats at least once
 const statsLoaded = computed(() => graphNodes.value.length > 0)
@@ -202,36 +188,33 @@ function latencyClass(ms: number): string {
 
 // ── Graph logic ──
 
-async function loadGraph() {
-  await loadGraphData(false)
-}
+const GRAPH_REFRESH_MS = 30_000
+let graphUpdatedAt = 0
+let graphRequest: { minutes: number; signal?: AbortSignal } | undefined
 
-async function loadGraphData(rethrow: boolean, signal?: AbortSignal) {
-  if (graphRequest) return graphRequest
-  const run = (async () => {
+async function loadGraphData(signal?: AbortSignal) {
+  const minutes = graphMinutes.value
+  if (graphRequest?.minutes === minutes && !graphRequest.signal?.aborted) return
+  const request = { minutes, signal }
+  graphRequest = request
   graphLoading.value = true
   try {
-    const result = await api.serviceGraph(graphMinutes.value, signal)
+    const result = await api.serviceGraph(minutes, signal)
+    if (graphRequest !== request || signal?.aborted || minutes !== graphMinutes.value) return
     graphNodes.value = result.nodes
     graphEdges.value = result.edges
+    graphUpdatedAt = Date.now()
   } catch (error) {
-    if (signal?.aborted) return
-    // error in api.error
-    if (rethrow) throw error
+    if (signal && !signal.aborted) throw error
   } finally {
-    graphLoading.value = false
-  }
-  })()
-  graphRequest = run
-  try {
-    await run
-  } finally {
-    if (graphRequest === run) graphRequest = null
+    if (graphRequest === request) {
+      graphRequest = undefined
+      graphLoading.value = false
+    }
   }
 }
 
-let graphRequest: Promise<void> | null = null
-const graphLoop = usePollingTask({ category: 'service_graph', intervalMs: 30_000, run: ({ signal }) => loadGraphData(true, signal) })
+const graphLoop = usePollingTask({ category: 'service_graph', intervalMs: GRAPH_REFRESH_MS, run: ({ signal }) => loadGraphData(signal) })
 
 function syncUrl() {
   const q: Record<string, string> = {}
@@ -242,21 +225,15 @@ function syncUrl() {
 
 watch(viewMode, (mode) => {
   syncUrl()
-  if (mode === 'graph') {
-    loadGraph()
-    graphLoop.start()
-  } else {
-    graphLoop.stop()
-    loadCatalogMetrics()
-  }
-})
-
-watch(catalogMinutes, () => {
-  if (viewMode.value === 'catalog') loadCatalogMetrics()
+  if (mode === 'graph') graphLoop.start()
+  else graphLoop.stop()
+  // Catalog and Graph show the same snapshot. Funnels doesn't use it.
+  if (mode !== 'funnels' && Date.now() - graphUpdatedAt >= GRAPH_REFRESH_MS) loadGraphData()
 })
 
 watch(graphMinutes, () => {
-  if (viewMode.value === 'graph') loadGraph()
+  graphUpdatedAt = 0
+  if (viewMode.value !== 'funnels') loadGraphData()
 })
 
 onUnmounted(() => {
@@ -620,7 +597,7 @@ function sfBarColor(p: number) {
         </div>
         <div v-if="apmEnabled && viewMode === 'graph'" class="graph-controls">
           <TimePicker v-model="graphMinutes" />
-          <button class="refresh-btn" @click="loadGraph" :disabled="graphLoading">{{ graphLoading ? '...' : 'Refresh' }}</button>
+          <button class="refresh-btn" @click="loadGraphData()" :disabled="graphLoading">{{ graphLoading ? '...' : 'Refresh' }}</button>
         </div>
       </div>
     </div>
@@ -639,7 +616,7 @@ function sfBarColor(p: number) {
       <EmptyState v-if="!namesLoaded" class="card" title="Loading services" description="Reading services from recent trace data." icon="◌" tone="loading" />
 
       <EmptyState
-        v-else-if="catalogRows.length === 0 && !catalogLoading"
+        v-else-if="catalogRows.length === 0 && !graphLoading"
         class="card"
         title="No services in this range"
         description="Try a wider time range or check that your services are sending traces."
