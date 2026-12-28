@@ -1298,11 +1298,19 @@ function closeTenantForm() {
   retentionMetrics.value = ''
 }
 
+let tenantListGeneration = 0
 async function loadTenants() {
+  const generation = ++tenantListGeneration
+  const includeDetails = isAdmin.value && (activeTab.value === 'tenants' || visitedTabs.value.has('tenants'))
   try {
-    const res = await api.listTenants()
-    tenants.value = res.tenants
-  } catch { /* error surfaced via api.error */ }
+    const { tenants: rows } = await api.listTenants({ includeDetails })
+    // A plain list requested by another tab may finish after the detailed list.
+    if (generation !== tenantListGeneration) return
+    tenants.value = rows
+    if (includeDetails) loadMissingTenantDetails(rows)
+  } catch (error) {
+    if (generation === tenantListGeneration) api.error.value = (error as Error).message
+  }
 }
 
 const creatingTenant = ref(false)
@@ -1384,11 +1392,20 @@ const SIGNAL_DEFS: { key: 'logs' | 'apm' | 'metrics' | 'rum' | 'profiles'; label
   { key: 'rum', label: 'RUM' },
 ]
 
-async function loadAllTenantSignals() {
-  await settleWithLimit(tenants.value, TENANT_DETAIL_CONCURRENCY, async t => {
-    if (SIGNAL_DEFS.every(({ key }) => t.signals?.[key] === true)) return
+// Older query-api versions ignore include_details. Only fetch missing fields,
+// and let edits made while the request was in flight win.
+function loadMissingTenantDetails(rows: Tenant[]) {
+  const missingRetention = rows.filter(t => !t.retention && !tenantRetentionMap.value[t.id])
+  const missingDrops = rows.filter(t => {
+    if (tenantSignalsMap.value[t.id] || (t.signals && t.dropped)) return false
+    return SIGNAL_DEFS.some(({ key }) => t.signals?.[key] !== true)
+  })
+  void settleWithLimit(missingRetention, 4, async t => {
+    const retention = await api.getTenantRetention(t.id)
+    tenantRetentionMap.value[t.id] ??= retention
+  })
+  void settleWithLimit(missingDrops, 4, async t => {
     const detail = await api.getTenantSignals(t.id)
-    // A toggle saved during the read takes precedence.
     tenantSignalsMap.value[t.id] ??= detail
   })
 }
@@ -1398,8 +1415,8 @@ function signalEnabled(tenant: Tenant, key: keyof TenantSignals['signals']): boo
   return flags?.[key] !== false
 }
 
-function signalDropped(tenantId: string, key: 'logs' | 'apm' | 'metrics' | 'rum' | 'profiles'): number {
-  return tenantSignalsMap.value[tenantId]?.dropped?.[key] ?? 0
+function signalDropped(tenant: Tenant, key: keyof TenantSignals['signals']): number {
+  return tenantSignalsMap.value[tenant.id]?.dropped?.[key] ?? tenant.dropped?.[key] ?? 0
 }
 
 // Compact human count, e.g. 12300 → "12.3k".
@@ -1426,32 +1443,12 @@ const retentionTraces = ref<string>('')
 const retentionLogs = ref<string>('')
 const retentionSaving = ref(false)
 
-async function loadAllTenantRetention() {
-  const results = await settleWithLimit(tenants.value, TENANT_DETAIL_CONCURRENCY,
-    async (t) => ({ id: t.id, retention: await api.getTenantRetention(t.id) }))
-  const next = { ...tenantRetentionMap.value }
-  for (const result of results) {
-    if (result.status === 'fulfilled') next[result.value.id] = result.value.retention
-  }
-  tenantRetentionMap.value = next
-}
-
 const retentionSaveError = ref<string | null>(null)
-
-// Load retention and any missing signal details only when Tenants is shown.
-const TENANT_DETAIL_CONCURRENCY = 4
-let tenantDetailsLoaded = false
-watch([activeTab, tenants], () => {
-  if (tenantDetailsLoaded || activeTab.value !== 'tenants' || !tenants.value.length) return
-  tenantDetailsLoaded = true
-  void loadAllTenantRetention()
-  void loadAllTenantSignals()
-})
 
 function openRetentionModal(tenant: Tenant) {
   retentionEditTenantId.value = tenant.id
   retentionEditTenantName.value = tenant.name
-  const existing = tenantRetentionMap.value[tenant.id]
+  const existing = tenantRetentionMap.value[tenant.id] ?? tenant.retention
   retentionMetrics.value = existing?.metrics_days != null ? String(existing.metrics_days) : ''
   retentionTraces.value = existing?.traces_days != null ? String(existing.traces_days) : ''
   retentionLogs.value = existing?.logs_days != null ? String(existing.logs_days) : ''
@@ -1483,7 +1480,7 @@ function retentionCap(signal: 'logs' | 'traces' | 'metrics'): number | null {
 // The backend re-validates regardless — this is UX, not the security boundary.
 function clampRetention(signal: 'logs' | 'traces' | 'metrics') {
   const r = signal === 'logs' ? retentionLogs : signal === 'traces' ? retentionTraces : retentionMetrics
-  const raw = r.value.trim()
+  const raw = String(r.value).trim()
   if (!raw) { r.value = ''; return }
   let n = parseInt(raw, 10)
   if (!Number.isFinite(n)) { r.value = ''; return }
@@ -1498,7 +1495,7 @@ function clampRetention(signal: 'logs' | 'traces' | 'metrics') {
 // warning (empty inherits the global default).
 function retentionOver(signal: 'logs' | 'traces' | 'metrics'): number | null {
   const r = signal === 'logs' ? retentionLogs : signal === 'traces' ? retentionTraces : retentionMetrics
-  const raw = r.value.trim()
+  const raw = String(r.value).trim()
   if (!raw) return null
   const n = parseInt(raw, 10)
   if (!Number.isFinite(n)) return null
@@ -1529,8 +1526,8 @@ async function saveRetention() {
   }
 }
 
-function retentionBadges(tenantId: string): string[] {
-  const r = tenantRetentionMap.value[tenantId]
+function retentionBadges(tenant: Tenant): string[] {
+  const r = tenantRetentionMap.value[tenant.id] ?? tenant.retention
   if (!r) return []
   const badges: string[] = []
   if (r.logs_days != null) badges.push(`logs: ${r.logs_days}d`)
@@ -1738,14 +1735,15 @@ const hasUserFilters = computed(() => !!userSearch.value || userRoleFilter.value
 watch([userSearch, userRoleFilter, userStatusFilter, userPageSize], () => { userPage.value = 1 }, { flush: 'sync' })
 watch(userPageCount, count => { userPage.value = Math.min(userPage.value, count) }, { flush: 'sync' })
 
-// Search includes group names and roles, so only filtered searches need the
-// whole directory. Ordinary pagination reuses memberships from earlier pages.
+// Older servers omit group_ids. Only fetch missing memberships for the current page
+// unless a group or role filter needs the whole directory.
 const needsAllGroups = computed(() => !!userSearch.value.trim() || userRoleFilter.value !== 'all')
 let membershipGeneration = 0
 async function loadUserGroups() {
   const generation = ++membershipGeneration
   const rows = needsAllGroups.value ? users.value : pagedUsers.value
-  const pending = activeTab.value === 'users' ? rows.filter(u => !userGroupMap.value[u.id]) : []
+  const pending = activeTab.value === 'users' && !userListLoading.value
+    ? rows.filter(u => !userGroupMap.value[u.id]) : []
   userGroupsError.value = ''
   membershipsLoading.value = pending.length > 0
   if (!pending.length) return
@@ -1761,8 +1759,7 @@ async function loadUserGroups() {
   }
   membershipsLoading.value = false
 }
-watch([activeTab, users, userPage, userPageSize, userStatusFilter, needsAllGroups], loadUserGroups)
-onBeforeUnmount(() => { membershipGeneration++ })
+watch([activeTab, users, userPage, userPageSize, userStatusFilter, needsAllGroups], loadUserGroups, { flush: 'post' })
 
 function clearUserFilters() {
   userSearch.value = ''
@@ -1822,14 +1819,25 @@ const canSubmitPasswordChange = computed(() =>
   && (!changePasswordNeedsCurrent.value || !!changePasswordCurrent.value)
 )
 
+let userListGeneration = 0
 async function loadUsers() {
+  const generation = ++userListGeneration
   userListLoading.value = true
   try {
-    const res = await api.listUsers()
-    userGroupMap.value = {}
-    users.value = res.users
-  } catch { /* error surfaced via api.error */ }
-  finally { userListLoading.value = false }
+    const includeGroups = activeTab.value === 'users' || visitedTabs.value.has('users')
+    const { users: rows } = await api.listUsers({ includeGroups })
+    if (generation !== userListGeneration) return
+    const memberships: Record<string, string[]> = {}
+    for (const user of rows) {
+      if (user.group_ids) memberships[user.id] = user.group_ids
+    }
+    userGroupMap.value = memberships
+    users.value = rows
+  } catch (error) {
+    if (generation === userListGeneration) api.error.value = (error as Error).message
+  } finally {
+    if (generation === userListGeneration) userListLoading.value = false
+  }
 }
 
 const authSessions = ref<AuthSession[]>([])
@@ -2715,15 +2723,16 @@ watch([activeTab, activeIntegration], ([tab, integration]) => {
   }
   if (tab === 'agent') loadCustomSkills()
   if (tab === 'retention' && !globalRetention.value) loadGlobalRetention()
+  // The directory tabs need the expanded list even if a picker loaded a plain one first.
   const tenantTabs = ['tenants', 'groups', 'agent', 'integrations']
-  if (tenantTabs.includes(tab) && !tenantTabs.some(id => visited.has(id))) loadTenants()
+  if (tab === 'tenants' || (tenantTabs.includes(tab) && !tenantTabs.some(id => visited.has(id)))) loadTenants()
   const groupTabs = ['users', 'auth', 'groups']
   if (groupTabs.includes(tab) && !groupTabs.some(id => visited.has(id))) loadGroups()
   if (tab === 'integrations' && isAdmin.value) loadCloudwatchSetting()
   if ((tab === 'auth' || tab === 'users') && !visited.has('auth') && !visited.has('users')) {
     loadSsoConfig()
-    loadUsers()
   }
+  if (tab === 'users' || (tab === 'auth' && !visited.has('users'))) loadUsers()
   if (tab === 'users' && isAdmin.value) {
     loadSessionTimeout()
     loadPasswordPolicy()
@@ -2739,6 +2748,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  tenantListGeneration++
+  userListGeneration++
+  membershipGeneration++
   window.removeEventListener('hashchange', onHashChange)
 })
 
@@ -4986,9 +4998,9 @@ function formatDate(ts: string): string {
             </div>
             <div class="grid-cell mono text-muted">{{ t.id }}</div>
             <div class="grid-cell">
-              <span v-if="retentionBadges(t.id).length === 0" class="text-muted fs-11">global default</span>
+              <span v-if="retentionBadges(t).length === 0" class="text-muted fs-11">global default</span>
               <span v-else style="display: flex; gap: 4px; flex-wrap: wrap">
-                <span v-for="b in retentionBadges(t.id)" :key="b" class="cell-tag cell-tag-muted" style="font-size: 10px">{{ b }}</span>
+                <span v-for="b in retentionBadges(t)" :key="b" class="cell-tag cell-tag-muted" style="font-size: 10px">{{ b }}</span>
               </span>
             </div>
             <div class="grid-cell">
@@ -5030,9 +5042,9 @@ function formatDate(ts: string): string {
                   />
                   <span>{{ sig.label }}</span>
                   <span
-                    v-if="!signalEnabled(t, sig.key) && signalDropped(t.id, sig.key) > 0"
+                    v-if="!signalEnabled(t, sig.key) && signalDropped(t, sig.key) > 0"
                     class="signal-dropped"
-                  >{{ formatDropped(signalDropped(t.id, sig.key)) }} dropped (24h)</span>
+                  >{{ formatDropped(signalDropped(t, sig.key)) }} dropped (24h)</span>
                 </label>
               </div>
             </div>

@@ -2,6 +2,8 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useApi } from '../composables/useApi'
 import { metricSelector } from '../lib/promqlNames'
+import { settleWithLimit } from '../lib/settleWithLimit'
+import type { PromMatrixResult } from '../types'
 
 const props = defineProps<{
   metricNames: string[]
@@ -20,6 +22,7 @@ const search = ref('')
 const activePrefix = ref<string | null>(null)
 const sortMode = ref<'az' | 'type'>('az')
 const pageSize = 24
+const maxPreviewNames = 24
 const visibleCount = ref(pageSize)
 
 const counterSuffixes = ['_total', '_count', '_bucket', '_sum']
@@ -125,34 +128,64 @@ const sparklineVersion = ref(0)
 // ═══ Shared hover state ═══
 const sharedHoverRatio = ref<number | null>(null) // 0-1 across x range
 
-async function fetchSparkline(metricName: string) {
-  if (disposed || sparklineCache.has(metricName) || sparklineLoading.has(metricName)) return
-  sparklineLoading.add(metricName)
+let supportsPreviews = true
+
+async function loadPreviews(names: string[], signal: AbortSignal) {
+  const end = props.customRange ? Date.parse(props.customRange.to) / 1000 : Math.floor(Date.now() / 1000)
+  const start = props.customRange ? Date.parse(props.customRange.from) / 1000 : end - props.timePreset * 60
+  const previews: Record<string, PromMatrixResult['values']> = Object.create(null)
+  // The API rejects the entire batch if any single name exceeds its limits.
+  const encoder = new TextEncoder()
+  const batch = supportsPreviews
+    ? names.filter(name => name.trim() && !/\p{Cc}/u.test(name) && encoder.encode(name).length <= 512)
+    : []
+  if (batch.length) {
+    try {
+      const range = { from: new Date(start * 1000).toISOString(), to: new Date(end * 1000).toISOString() }
+      const result = await api.metricPreviews(batch, range, signal)
+      if (batch.length === names.length) return result.previews
+      Object.assign(previews, result.previews)
+    } catch (error) {
+      const status = (error as { status?: number }).status
+      if (signal.aborted || (status !== 404 && status !== 405)) throw error
+      supportsPreviews = false
+    }
+  }
+
+  // Use individual queries only for older servers or names outside the batch contract.
+  const step = Math.max(1, Math.floor((end - start) / 60))
+  const remaining = names.filter(name => !Object.hasOwn(previews, name))
+  await settleWithLimit(remaining, 4, async name => {
+    if (signal.aborted) return
+    const data = await api.promQueryRange(suggestedQuery(name), start, end, step, undefined, signal)
+    previews[name] = data.result[0]?.values ?? []
+  })
+  return previews
+}
+
+async function fetchSparklines(names: string[]) {
   const generation = sparklineGeneration
   const controller = new AbortController()
   sparklineControllers.add(controller)
-
+  for (const name of names) sparklineLoading.add(name)
+  sparklineVersion.value++
   try {
-    const now = props.customRange ? Date.parse(props.customRange.to) / 1000 : Math.floor(Date.now() / 1000)
-    const start = props.customRange ? Date.parse(props.customRange.from) / 1000 : now - props.timePreset * 60
-    const points = 60
-    const step = Math.max(1, Math.floor((now - start) / points))
-    const q = suggestedQuery(metricName)
-    const data = await api.promQueryRange(q, start, now, step, undefined, controller.signal)
+    const previews = await loadPreviews(names, controller.signal)
     if (generation !== sparklineGeneration) return
-    if (data.resultType === 'matrix' && data.result.length > 0) {
-      const values = data.result[0]!.values.map(([, v]) => parseFloat(v))
-      const timestamps = data.result[0]!.values.map(([t]) => t)
-      sparklineCache.set(metricName, { values, timestamps })
-    } else {
-      sparklineCache.set(metricName, { values: [], timestamps: [] })
+    for (const name of names) {
+      const samples = previews[name] ?? []
+      sparklineCache.set(name, {
+        values: samples.map(([, value]) => parseFloat(value)),
+        timestamps: samples.map(([time]) => time),
+      })
     }
   } catch {
-    if (generation === sparklineGeneration) sparklineCache.set(metricName, { values: [], timestamps: [] })
+    if (generation !== sparklineGeneration) return
+    for (const name of names) sparklineCache.set(name, { values: [], timestamps: [] })
   } finally {
     sparklineControllers.delete(controller)
     if (generation === sparklineGeneration) {
-      sparklineLoading.delete(metricName)
+      for (const name of names) sparklineLoading.delete(name)
       sparklineVersion.value++
     }
   }
@@ -279,12 +312,18 @@ function setupObserver() {
   if (observer) observer.disconnect()
 
   observer = new IntersectionObserver(
-    (entries) => {
+    (entries, source) => {
+      if (disposed || source !== observer) return
+      const visible = new Set<string>()
       for (const entry of entries) {
-        if (entry.isIntersecting) {
-          const metric = (entry.target as HTMLElement).dataset.metric
-          if (metric) fetchSparkline(metric)
-        }
+        if (!entry.isIntersecting) continue
+        const name = (entry.target as HTMLElement).dataset.metric
+        if (name && !sparklineCache.has(name) && !sparklineLoading.has(name)) visible.add(name)
+      }
+      const names = [...visible]
+      // Re-observing after Load more can include cards from several pages.
+      for (let i = 0; i < names.length; i += maxPreviewNames) {
+        void fetchSparklines(names.slice(i, i + maxPreviewNames))
       }
     },
     { rootMargin: '100px' }

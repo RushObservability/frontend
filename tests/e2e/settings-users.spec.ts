@@ -4,7 +4,7 @@ test.beforeEach(({ page }) => {
   page.on('pageerror', error => { throw error })
 })
 
-async function stubUsers(page: Page, count = 86, failGroups = false) {
+async function stubUsers(page: Page, count = 86, { failGroups = false, legacy = false } = {}) {
   const state = {
     users: Array.from({ length: count }, (_, i) => ({
       id: String(i), username: i === 0 ? 'admin@example.com' : `demo-user-${String(i).padStart(3, '0')}`,
@@ -30,7 +30,12 @@ async function stubUsers(page: Page, count = 86, failGroups = false) {
       }
       body = { policy: state.passwordPolicy, min_length_floor: 12, min_length_ceiling: 256, max_bytes: 1024 }
     }
-    if (path === '/api/v1/users') body = { users: state.users }
+    if (path === '/api/v1/users') {
+      const withGroups = !legacy && new URL(route.request().url()).searchParams.get('include_groups') === 'true'
+      body = { users: withGroups ? state.users.map(u => ({
+        ...u, group_ids: u.id === '2' ? [] : [u.id === '0' ? 'admins' : Number(u.id) % 2 === 0 ? 'writers' : 'viewers'],
+      })) : state.users }
+    }
     if (path === '/api/v1/groups') body = { groups: [
       { id: 'admins', name: 'Administrators', permissions: ['admin'] },
       { id: 'writers', name: 'Developers', permissions: ['write'] },
@@ -57,13 +62,29 @@ async function stubUsers(page: Page, count = 86, failGroups = false) {
   return state
 }
 
-test('loads visible memberships once and searches groups across all pages', async ({ page }) => {
+test('one directory request covers memberships, pagination and group search', async ({ page }) => {
+  const calls: string[] = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (url.pathname.startsWith('/api/v1/users')) calls.push(url.pathname + url.search)
+  })
+  await stubUsers(page, 86)
+  const table = page.locator('#user-directory-table')
+  await expect(table.locator('tbody tr').nth(2)).toContainText('None')
+  await page.getByRole('button', { name: 'Next page of users' }).click()
+  await expect(table).toContainText('demo-user-025')
+  await page.getByRole('searchbox', { name: 'Search users' }).fill('Viewers demo-user-085')
+  await expect(table).toContainText('Alex Chen')
+  expect(calls).toEqual(['/api/v1/users?include_groups=true'])
+})
+
+test('older servers load visible memberships once and search groups across all pages', async ({ page }) => {
   const lookups: string[] = []
   page.on('request', request => {
     const match = new URL(request.url()).pathname.match(/^\/api\/v1\/users\/(\d+)\/groups$/)
     if (match) lookups.push(match[1]!)
   })
-  await stubUsers(page, 86)
+  await stubUsers(page, 86, { legacy: true })
   expect(lookups).toHaveLength(25)
   await page.getByRole('button', { name: 'Next page of users' }).click()
   await expect(page.locator('#user-directory-table')).toContainText('demo-user-025')
@@ -129,7 +150,7 @@ test('deleting the only row on the last page returns to a valid page', async ({ 
 })
 
 test('failed group loading is visible and can be retried', async ({ page }) => {
-  const state = await stubUsers(page, 2, true)
+  const state = await stubUsers(page, 2, { failGroups: true, legacy: true })
   await expect(page.getByText('Some user groups could not be loaded.', { exact: false })).toBeVisible()
   await expect(page.locator('#user-directory-table tbody tr').first()).toContainText('Unavailable')
   state.failGroups = false

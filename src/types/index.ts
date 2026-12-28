@@ -1129,12 +1129,14 @@ export interface Tenant {
   ingest_auth_required: boolean
   created_at: string
   signals?: SignalFlags
+  retention?: TenantRetention
+  dropped?: SignalDropped
 }
 
 export interface TenantRetention {
-  metrics_days?: number
-  traces_days?: number
-  logs_days?: number
+  metrics_days?: number | null
+  traces_days?: number | null
+  logs_days?: number | null
 }
 
 export interface GlobalRetention {
@@ -1171,6 +1173,7 @@ export interface User {
   tenant_id: string
   enabled: boolean
   created_at: string
+  group_ids?: string[]
 }
 
 // ── Custom Skills types ──
