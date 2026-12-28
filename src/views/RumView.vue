@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, shallowRef, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { useApi } from '../composables/useApi'
-import type { RumAppEntry, RumVitalsSummary, Filter } from '../types'
+import { UnsupportedRumGrouping, useApi } from '../composables/useApi'
+import type { RumAppEntry, RumVitalsSummary } from '../types'
 import { useTimeRangePreference } from '../composables/useTimeRangePreference'
 import { settleWithLimit } from '../lib/settleWithLimit'
 
@@ -10,49 +10,56 @@ const router = useRouter()
 const api = useApi()
 
 const apps = ref<RumAppEntry[]>([])
-const appVitals = ref<Record<string, RumVitalsSummary[]>>({})
+const appVitals = shallowRef(new Map<string, RumVitalsSummary[]>())
 const loading = ref(true)
 const timeRangeMinutes = useTimeRangePreference()
-// A slower reply for an older time range must not overwrite the newer one.
-let loadGeneration = 0
 
-async function loadApps() {
-  const generation = ++loadGeneration
-  loading.value = true
-  try {
-    const res = await api.rumApps()
-    if (generation !== loadGeneration) return
-    apps.value = res.apps
+// The app list covers seven days, independent of the selected vitals window.
+onMounted(async () => {
+  try { apps.value = (await api.rumApps()).apps }
+  catch { loading.value = false }
+})
 
-    // Fetch vitals for each app over the user's shared lookback window.
-    const now = new Date()
-    const from = new Date(now.getTime() - timeRangeMinutes.value * 60 * 1000)
-    const timeRange = { from: from.toISOString(), to: now.toISOString() }
-
-    const results = await settleWithLimit(res.apps, 4, (app) => {
-      const filters: Filter[] = [{ field: 'AppName', op: '=', value: app.AppName }]
-      return api.rumVitals({ time_range: timeRange, filters })
-    })
-    if (generation !== loadGeneration) return
-    const next: Record<string, RumVitalsSummary[]> = {}
-    results.forEach((result, i) => {
-      if (result.status === 'fulfilled') next[res.apps[i]!.AppName] = result.value.vitals
-    })
-    appVitals.value = next
-  } catch { /* empty state */ } finally {
-    if (generation === loadGeneration) loading.value = false
+watch([apps, timeRangeMinutes], async ([entries, minutes], _old, onCleanup) => {
+  if (!entries.length) {
+    loading.value = false
+    return
   }
-}
-
-onMounted(loadApps)
-watch(timeRangeMinutes, loadApps)
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  loading.value = true
+  const now = new Date()
+  const timeRange = { from: new Date(now.getTime() - minutes * 60_000).toISOString(), to: now.toISOString() }
+  const next = new Map<string, RumVitalsSummary[]>()
+  try {
+    const { vitals } = await api.rumAppVitals(timeRange, controller.signal)
+    for (const row of vitals) {
+      const rows = next.get(row.AppName)
+      if (rows) rows.push(row)
+      else next.set(row.AppName, [row])
+    }
+  } catch (error) {
+    if (error instanceof UnsupportedRumGrouping) {
+      await settleWithLimit(entries, 4, async ({ AppName }) => {
+        if (controller.signal.aborted) return
+        const { vitals } = await api.rumVitals({
+          time_range: timeRange, filters: [{ field: 'AppName', op: '=', value: AppName }],
+        })
+        next.set(AppName, vitals)
+      })
+    }
+  }
+  if (controller.signal.aborted) return
+  appVitals.value = next
+  loading.value = false
+})
 
 function openApp(app: RumAppEntry) {
   router.push(`/rum/${encodeURIComponent(app.AppName)}`)
 }
 
 function getVital(appName: string, vitalName: string): RumVitalsSummary | undefined {
-  return appVitals.value[appName]?.find(v => v.VitalName === vitalName)
+  return appVitals.value.get(appName)?.find(v => v.VitalName === vitalName)
 }
 
 function formatVitalValue(name: string, value: number): string {

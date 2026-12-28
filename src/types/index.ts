@@ -1276,6 +1276,10 @@ export interface RumVitalsSummary {
   poor_pct: number
 }
 
+export interface RumAppVitalRow extends RumVitalsSummary {
+  AppName: string
+}
+
 export interface RumPageStats {
   PagePath: string
   views: number

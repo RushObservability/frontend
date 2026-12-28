@@ -78,6 +78,7 @@ import type {
   AIAnalysisResponse,
   RumRecord,
   RumVitalsSummary,
+  RumAppVitalRow,
   RumPageStats,
   RumIssue,
   RumIssueDetail,
@@ -293,6 +294,10 @@ export async function apiRequest<T>(path: string, requestOptions?: ApiRequestOpt
   }
 }
 
+export class UnsupportedRumGrouping extends Error {
+  readonly status = 400
+}
+
 async function executeApiRequest<T>(path: string, requestOptions?: ApiRequestOptions): Promise<T> {
   const { invalidatesAnalytics = true, ...options } = requestOptions ?? {}
   const generation = getSessionGeneration()
@@ -339,6 +344,11 @@ async function executeApiRequest<T>(path: string, requestOptions?: ApiRequestOpt
       ignoreUnauthorized: path === '/auth/login' || path === '/auth/logout',
       requestKey: method === 'GET' ? `api:${userId}:${tenant}:${path}` : undefined,
     })
+    // Only the legacy grouping rejection warrants retrying once per app.
+    if (path === '/rum/vitals' && res.status === 400 && res.headers.get('Content-Type')?.startsWith('text/plain')
+      && await res.text() === 'group_by must be page_path') {
+      throw new UnsupportedRumGrouping(safeApiErrorMessage(400))
+    }
     if (!res.ok) throw await responseError(res)
     // Tolerate empty bodies (e.g. 204 No Content from DELETE endpoints).
     let raw: string
@@ -1409,6 +1419,10 @@ export function useApi() {
     return request('/rum/analytics/breakdown', post(req))
   }
 
+  function rumAppVitals(timeRange: RumWindow['time_range'], signal: AbortSignal): Promise<{ vitals: RumAppVitalRow[] }> {
+    return request('/rum/vitals', { ...post({ time_range: timeRange, filters: [], group_by: 'app_name' }), signal })
+  }
+
   function rumPageVitals(req: RumWindow & { percentile: 75 | 90 | 99 }): Promise<{ vitals: RumPageVitalRow[] }> {
     return request('/rum/vitals', post({ ...req, filters: req.filters ?? [], group_by: 'page_path' }))
   }
@@ -2410,7 +2424,7 @@ export function useApi() {
     getIngestBuffer,
     getUsage, getLabelBreakdown, getTelemetryQuality, getNoiseWaste,
     getUsageMeteringSummary, getUsageMeteringBreakdown, getUsageMeteringTenantBreakdown, getUsageMeteringTenants,
-    rumApps, queryRumEvents, rumVitals, rumPages, rumErrors, rumSessions, rumSession, rumCohorts,
+    rumApps, queryRumEvents, rumVitals, rumAppVitals, rumPages, rumErrors, rumSessions, rumSession, rumCohorts,
     rumSummary, rumAnalyticsOverview, rumBreakdown, rumPageVitals, rumPageBackend, rumHeatmap, rumSessionTraces,
     rumTraceSession, rumErrorDetail, setRumErrorStatus, rumReplay, deleteRumReplay,
     getRumConfig, setRumConfig, listRumSourceMaps, deleteRumSourceMap,
