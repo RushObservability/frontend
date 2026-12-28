@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/v1/**', route => {
@@ -80,7 +80,119 @@ test('keeps event counts without retrying a rejected time range per app', async 
   expect(requests).toBe(1)
 })
 
-test('analytics waits for the new window before requesting page endpoints', async ({ page }) => {
+function analyticsCalls(page: Page) {
+  const calls: string[] = []
+  page.on('request', req => {
+    const path = new URL(req.url()).pathname
+    if (path.startsWith('/api/v1/rum/') && req.method() === 'POST') calls.push(path.slice('/api/v1/rum/'.length))
+  })
+  return calls
+}
+
+const totals = { visitors: 23, sessions: 29, page_views: 44, bounce_rate: 0.25, avg_session_duration_ms: 100 }
+const overview = { current: totals, previous: totals }
+const breakdown = (value: string) => ({ ...totals, value })
+const vital = (PagePath: string) => ({ PagePath, VitalName: 'LCP', value: 123 })
+
+test('analytics batches the selected panels and only refreshes the control that changed', async ({ page }) => {
+  const calls = analyticsCalls(page)
+  const batches: Record<string, unknown>[] = []
+  await page.route('**/api/v1/rum/analytics/batch', route => {
+    const body = route.request().postDataJSON()
+    batches.push(body)
+    const breakdowns = Object.fromEntries(body.dimensions.map((d: string) => [d, [breakdown(d)]]))
+    return route.fulfill({ json: { overview, breakdowns, vitals: [vital('/shop')], percentile: body.percentile, meta: { partial: false } } })
+  })
+  await page.route('**/api/v1/rum/analytics/breakdown', route => {
+    expect(route.request().postDataJSON()).toMatchObject({ dimension: 'os', limit: 10 })
+    return route.fulfill({ json: { rows: [breakdown('iOS')] } })
+  })
+  await page.route('**/api/v1/rum/vitals', route => {
+    expect(route.request().postDataJSON()).toMatchObject({ group_by: 'page_path', percentile: 90 })
+    return route.fulfill({ json: { vitals: [vital('/shop')] } })
+  })
+  await page.goto('/rum/shop/analytics')
+  await expect(page.locator('.rum-tile-value').first()).toHaveText('23')
+  await expect.poll(() => calls).toEqual(['analytics/batch', 'page-backend'])
+  expect(batches[0]).toMatchObject({
+    app_name: 'shop', dimensions: ['path', 'referrer_domain', 'browser', 'country'],
+    percentile: 75, breakdown_limit: 10, time_range: { from: expect.any(String), to: expect.any(String) },
+  })
+  await page.getByRole('button', { name: 'OS', exact: true }).click()
+  await expect(page.getByTitle('Filter by iOS')).toBeVisible()
+  await page.getByRole('button', { name: 'p90' }).click()
+  await expect.poll(() => calls.slice(2)).toEqual(['analytics/breakdown', 'vitals'])
+  await page.getByTitle('Filter by iOS').click()
+  await expect(page.getByTitle('Filter by os', { exact: true })).toBeVisible()
+  expect(batches[1]).toMatchObject({
+    dimensions: ['path', 'referrer_domain', 'os', 'country'], percentile: 90,
+    filters: expect.arrayContaining([{ field: 'OsName', op: '=', value: 'iOS' }]),
+  })
+  expect(calls.slice(4)).toEqual(['analytics/batch'])
+})
+
+test('a late partial batch keeps newer breakdowns and vitals without retrying failed panels', async ({ page }) => {
+  const calls = analyticsCalls(page)
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/v1/rum/analytics/batch', async route => {
+    await pending
+    return route.fulfill({ json: {
+      overview, breakdowns: null, vitals: [vital('/stale')], percentile: 75, meta: { partial: true },
+    } })
+  })
+  await page.route('**/api/v1/rum/analytics/breakdown', route => route.fulfill({ json: { rows: [breakdown('Linux')] } }))
+  await page.route('**/api/v1/rum/vitals', route => route.fulfill({ json: { vitals: [vital('/new')] } }))
+  await page.goto('/rum/shop/analytics')
+  await expect.poll(() => calls).toEqual(['analytics/batch'])
+  await page.getByRole('button', { name: 'OS', exact: true }).click()
+  await expect(page.getByTitle('Filter by Linux')).toBeVisible()
+  await page.getByRole('button', { name: 'p99' }).click()
+  await expect.poll(() => calls.at(-1)).toBe('page-backend')
+  release()
+  await expect(page.locator('.rum-tile-value').first()).toHaveText('23')
+  await expect(page.getByText('Could not load this breakdown')).toHaveCount(3)
+  await expect(page.getByTitle('Filter by Linux')).toBeVisible()
+  await expect(page.getByRole('button', { name: '/new', exact: true })).toBeVisible()
+  expect(calls).toEqual(['analytics/batch', 'analytics/breakdown', 'vitals', 'page-backend'])
+})
+
+test('a partial refresh keeps successful tables and clears stale page endpoints', async ({ page }) => {
+  const calls = analyticsCalls(page)
+  await page.route('**/api/v1/rum/analytics/batch', route => {
+    const partial = route.request().postDataJSON().filters.some((f: { field: string }) => f.field === 'PagePath')
+    return route.fulfill({ json: {
+      overview: partial ? null : overview,
+      breakdowns: { path: [breakdown('/cart')], referrer_domain: [], browser: [], country: [] },
+      vitals: partial ? null : [vital('/shop')], percentile: 75, meta: { partial },
+    } })
+  })
+  await page.goto('/rum/shop/analytics')
+  await expect.poll(() => calls).toEqual(['analytics/batch', 'page-backend'])
+  await page.getByTitle('Filter by /cart').click()
+  await expect(page.getByText('Could not load page vitals')).toBeVisible()
+  await expect(page.getByText('Could not load the traffic overview.')).toBeVisible()
+  await expect(page.getByTitle('Filter by /cart')).toBeVisible()
+  await expect(page.getByText('No data for this breakdown')).toHaveCount(3)
+  await expect(page.getByText('Select a page.', { exact: true })).toBeVisible()
+  expect(calls).toEqual(['analytics/batch', 'page-backend', 'analytics/batch'])
+})
+
+test('a failed batch reports errors without retrying six reads', async ({ page }) => {
+  const calls = analyticsCalls(page)
+  await page.route('**/api/v1/rum/analytics/batch', route => route.fulfill({ status: 503 }))
+  await page.goto('/rum/shop/analytics')
+  await expect(page.getByText('Could not load the traffic overview.')).toBeVisible()
+  await expect(page.getByText('Could not load this breakdown')).toHaveCount(4)
+  await expect(page.getByText('Could not load page vitals')).toBeVisible()
+  expect(calls).toEqual(['analytics/batch'])
+})
+
+test('older servers fall back once and wait for the new window before requesting page endpoints', async ({ page }) => {
+  const calls = analyticsCalls(page)
+  await page.route('**/api/v1/rum/analytics/batch', route => route.fulfill({ status: 404 }))
+  await page.route('**/api/v1/rum/analytics/overview', route => route.fulfill({ json: overview }))
+  await page.route('**/api/v1/rum/analytics/breakdown', route => route.fulfill({ json: { rows: [] } }))
   const pages: string[] = []
   let vitalsRequests = 0
   await page.route('**/api/v1/rum/vitals', route => route.fulfill({
@@ -95,4 +207,7 @@ test('analytics waits for the new window before requesting page endpoints', asyn
   await page.locator('.tp-trigger').click()
   await page.locator('.tp-preset').filter({ hasText: '3h' }).first().click()
   await expect.poll(() => pages).toEqual(['/old', '/new'])
+  expect(calls.filter(c => c === 'analytics/batch')).toHaveLength(1)
+  expect(calls.filter(c => c === 'analytics/overview')).toHaveLength(2)
+  expect(calls.filter(c => c === 'analytics/breakdown')).toHaveLength(8)
 })

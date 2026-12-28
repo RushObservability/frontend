@@ -7,7 +7,7 @@ import TimePicker from '../components/TimePicker.vue'
 import { useApi } from '../composables/useApi'
 import { useRumTimeRange } from '../composables/useRumTimeRange'
 import { useTenant } from '../composables/useTenant'
-import type { Filter, RumAnalyticsTotals, RumBreakdownDimension, RumBreakdownRow, RumPageBackendEndpoint } from '../types'
+import type { Filter, RumAnalyticsBatch, RumAnalyticsTotals, RumBreakdownDimension, RumBreakdownRow, RumPageBackendEndpoint, RumPageVitalRow } from '../types'
 import { breakdownFilter, periodChange, pivotPageVitals, sameFilter } from '../lib/rumAnalytics'
 import { formatDurationMs } from '../lib/rumTime'
 
@@ -71,16 +71,26 @@ const breakdowns = reactive<Record<number, { rows: RumBreakdownRow[]; loading: b
   Object.fromEntries(groups.map((_, i) => [i, { rows: [], loading: false, failed: false }])),
 )
 
+// A full refresh shares one request. Single-control changes and older servers use individual reads.
+type PendingBatch = Promise<RumAnalyticsBatch | undefined>
+const BREAKDOWN_LIMIT = 10
 const generations = groups.map(() => 0)
 
-async function loadBreakdown(index: number) {
+async function loadBreakdown(index: number, batch?: PendingBatch) {
   const generation = ++generations[index]!
   const state = breakdowns[index]!
   state.loading = true
   state.failed = false
   try {
-    const res = await api.rumBreakdown({ ...request.value, dimension: selected[index]!, limit: 10 })
-    if (generation === generations[index]) state.rows = res.rows ?? []
+    const data = await batch
+    if (generation !== generations[index]) return
+    const dimension = selected[index]!
+    const rows = data === undefined
+      ? (await api.rumBreakdown({ ...request.value, dimension, limit: BREAKDOWN_LIMIT })).rows
+      : data.breakdowns?.[dimension]
+    if (generation !== generations[index]) return
+    state.rows = rows ?? []
+    state.failed = !rows
   } catch {
     if (generation === generations[index]) state.failed = true
   } finally {
@@ -105,37 +115,75 @@ function vitalText(name: string, value: number | undefined): string {
   return name === 'CLS' ? value.toFixed(3) : formatDurationMs(value)
 }
 
-watch(requestKey, () => {
-  const key = requestKey.value
-  overviewFailed.value = false
-  api.rumAnalyticsOverview(request.value)
-    .then(res => { if (key === requestKey.value) overview.value = res?.current && res.previous ? res : null })
-    .catch(() => { if (key === requestKey.value) { overview.value = null; overviewFailed.value = true } })
-  groups.forEach((_, index) => loadBreakdown(index))
-}, { immediate: true })
-
-watch(() => [...selected], (now, before) => {
-  now.forEach((dimension, index) => {
-    if (dimension !== before?.[index]) loadBreakdown(index)
-  })
-})
-
 // A new window can drop the selected page. Wait for vitals to confirm its replacement.
 const backendWindow = computed(() => JSON.stringify([activeTenant.value, props.appName, timeRange.value]))
 const vitalsWindow = ref('')
+let vitalsGeneration = 0
 
-watch([requestKey, percentile], () => {
-  const key = `${requestKey.value}:${percentile.value}`
+async function loadVitals(batch?: PendingBatch) {
+  const generation = ++vitalsGeneration
   vitalsFailed.value = false
-  api.rumPageVitals({ ...request.value, percentile: percentile.value })
-    .then(res => {
-      if (key !== `${requestKey.value}:${percentile.value}`) return
-      pageVitals.value = pivotPageVitals(res.vitals ?? [])
-      if (!pageVitals.value.some(row => row.page === selectedPage.value)) selectedPage.value = pageVitals.value[0]?.page ?? ''
-      vitalsWindow.value = backendWindow.value
-    })
-    .catch(() => { if (key === `${requestKey.value}:${percentile.value}`) vitalsFailed.value = true })
+  let rows: RumPageVitalRow[] | null
+  try {
+    const data = await batch
+    if (generation !== vitalsGeneration) return
+    rows = data === undefined
+      ? (await api.rumPageVitals({ ...request.value, percentile: percentile.value })).vitals
+      : data.vitals
+  } catch {
+    rows = null
+  }
+  if (generation !== vitalsGeneration) return
+  vitalsFailed.value = !rows
+  pageVitals.value = pivotPageVitals(rows ?? [])
+  if (!pageVitals.value.some(row => row.page === selectedPage.value)) selectedPage.value = pageVitals.value[0]?.page ?? ''
+  if (rows) vitalsWindow.value = backendWindow.value
+}
+
+let supportsBatch = true
+
+async function loadBatch(signal: AbortSignal): PendingBatch {
+  if (!supportsBatch) return
+  try {
+    return await api.rumAnalyticsBatch({
+      ...request.value, dimensions: [...selected], breakdown_limit: BREAKDOWN_LIMIT, percentile: percentile.value,
+    }, signal)
+  } catch (error) {
+    const status = (error as { status?: number } | null)?.status
+    // Only a missing route warrants retrying the six individual reads.
+    if (signal.aborted || (status !== 404 && status !== 405)) throw error
+    supportsBatch = false
+  }
+}
+
+watch(requestKey, async (_, _old, onCleanup) => {
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  const batch = loadBatch(controller.signal)
+  overviewFailed.value = false
+  groups.forEach((_, index) => loadBreakdown(index, batch))
+  void loadVitals(batch)
+  try {
+    const data = await batch
+    if (controller.signal.aborted) return
+    const result = data === undefined ? await api.rumAnalyticsOverview(request.value) : data.overview
+    if (controller.signal.aborted) return
+    overview.value = result?.current && result.previous ? result : null
+    overviewFailed.value = !overview.value
+  } catch {
+    if (controller.signal.aborted) return
+    overview.value = null
+    overviewFailed.value = true
+  }
 }, { immediate: true })
+
+// Changing a single control only replaces that panel, even if a batch is still pending.
+watch(() => [...selected], (now, before) => {
+  now.forEach((dimension, index) => {
+    if (dimension !== before[index]) void loadBreakdown(index)
+  })
+})
+watch(percentile, () => { void loadVitals() })
 
 watch([selectedPage, backendWindow, vitalsWindow], async ([page, requested, confirmed], _old, onCleanup) => {
   let current = true

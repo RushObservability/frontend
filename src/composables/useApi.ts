@@ -91,6 +91,7 @@ import type {
   RumCohortReport,
   RumSummary,
   RumSourceMap,
+  RumAnalyticsBatch,
   RumAnalyticsTotals,
   RumBreakdownDimension,
   RumBreakdownRow,
@@ -1408,6 +1409,14 @@ export function useApi() {
     return request('/rum/summary', post(req))
   }
 
+  function rumAnalyticsBatch(req: RumWindow & {
+    dimensions: RumBreakdownDimension[]
+    breakdown_limit: number
+    percentile: 75 | 90 | 99
+  }, signal: AbortSignal): Promise<RumAnalyticsBatch> {
+    return request('/rum/analytics/batch', { ...post(req), signal })
+  }
+
   function rumAnalyticsOverview(req: RumWindow): Promise<{ current: RumAnalyticsTotals; previous: RumAnalyticsTotals }> {
     return request('/rum/analytics/overview', post(req))
   }
@@ -2422,7 +2431,7 @@ export function useApi() {
     getUsage, getLabelBreakdown, getTelemetryQuality, getNoiseWaste,
     getUsageMeteringSummary, getUsageMeteringBreakdown, getUsageMeteringTenantBreakdown, getUsageMeteringTenants,
     rumApps, queryRumEvents, rumVitals, rumAppVitals, rumPages, rumErrors, rumSessions, rumSession, rumCohorts,
-    rumSummary, rumAnalyticsOverview, rumBreakdown, rumPageVitals, rumPageBackend, rumHeatmap, rumSessionTraces,
+    rumSummary, rumAnalyticsBatch, rumAnalyticsOverview, rumBreakdown, rumPageVitals, rumPageBackend, rumHeatmap, rumSessionTraces,
     rumTraceSession, rumErrorDetail, setRumErrorStatus, rumReplay, deleteRumReplay,
     getRumConfig, setRumConfig, listRumSourceMaps, deleteRumSourceMap,
     promQuery, promQueryRange, metricPreviews, promLabels, promLabelValues,
