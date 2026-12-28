@@ -13,7 +13,7 @@ import { HistogramPanel, TimeSeriesPanel } from '../components/panels'
 import TimeseriesWidget from '../components/widgets/TimeseriesWidget.vue'
 import { provideChartHover } from '../composables/useChartHover'
 import type { TimeSeriesPanelSeries } from '../components/panels'
-import type { TimeDomain, GraphNode, GraphEdge, TimeseriesBucket, RushEvent, Filter, Funnel, FunnelResult, FunnelStep, DeployMarker, Monitor, Slo, AnomalyRule, LatencyHistogram, EndpointRow, ErrorGroup, ServiceTimeBreakdown, ServiceTimeBreakdownTimeseries } from '../types'
+import type { TimeDomain, GraphNode, GraphEdge, TimeseriesBucket, RushEvent, Filter, Funnel, FunnelResult, FunnelStep, DeployMarker, ServiceSignals, ServiceOverview, EndpointRow, ErrorGroup } from '../types'
 import { applyTimeRangeOverride, useTimeRangePreference } from '../composables/useTimeRangePreference'
 import { serviceQueryInterval, serviceQueryBucketSeconds } from '../lib/serviceQuery'
 import { parseUtcTimestamp } from '../lib/utcTimestamp'
@@ -42,12 +42,15 @@ let loadGeneration = 0
 // baseline instead of in isolation.
 const timeseriesPrev = ref<TimeseriesBucket[]>([])
 const compareEnabled = ref(true)
-// Full latency distribution (log2-ms buckets) for this service — the shape the
-// percentile timeseries can't show. Fetched per window alongside the charts.
-const latencyHist = ref<LatencyHistogram | null>(null)
-const timeBreakdown = ref<ServiceTimeBreakdown | null>(null)
-const timeBreakdownSeries = ref<ServiceTimeBreakdownTimeseries | null>(null)
-const timeBreakdownLoading = ref(false)
+// A missing panel in a partial overview must not hide the other panels.
+const overview = shallowRef<ServiceOverview | null>()
+const overviewLoading = computed(() => overview.value === undefined)
+const overviewError = computed(() => overview.value === null || overview.value?.meta.partial)
+const latencyHist = computed(() => overview.value?.latency_histogram)
+const histogramError = computed(() => !overviewLoading.value && !latencyHist.value ? 'Latency distribution could not be loaded.' : null)
+const timeBreakdown = computed(() => overview.value?.time_breakdown)
+let overviewRequest: Promise<void> | undefined
+let overviewController: AbortController | undefined
 
 // Per-endpoint RED breakdown. `mode` toggles between the service's HTTP entry
 // points (server) and its downstream operations (db/cache/etc.). Lazy-loaded.
@@ -65,12 +68,6 @@ const errorGroups = ref<ErrorGroup[]>([])
 const errorsMode = ref<'endpoint' | 'message'>('endpoint')
 const errorsLoading = ref(false)
 const errorsSeen = ref(false)
-// Lightweight evidence used by the operational briefing. These are kept
-// separate from the lazy Endpoints tab so changing that tab to Operations or
-// message-pattern mode never changes the briefing's meaning.
-const briefingEndpoints = ref<EndpointRow[]>([])
-const briefingErrors = ref<ErrorGroup[]>([])
-const briefingSignalsLoading = ref(false)
 const traces = ref<RushEvent[]>([])
 const loading = ref(true)
 const serviceStatus = ref<'checking' | 'found' | 'missing' | 'error'>('checking')
@@ -81,48 +78,24 @@ if (initMinutes > 0) applyTimeRangeOverride(initMinutes)
 // Deploy markers are overlaid by the reusable time-series panels.
 const deploys = ref<DeployMarker[]>([])
 
-// "Attached to this service": monitors, SLOs, and anomaly rules scoped to this
-// service. Monitors are Rush's current alerting primitive (the /alerts nav opens
-// MonitorsView) — NOT the legacy alert_rules API. These lists are small and
-// window-independent, so they're fetched once and filtered client-side.
-const monitors = ref<Monitor[]>([])
-const slos = ref<Slo[]>([])
-const anomalyRules = ref<AnomalyRule[]>([])
+// Signals are independent of the chart window and appear in every tab's health badge.
+const signals = shallowRef<ServiceSignals | null>()
+const signalStatus = computed(() => signals.value === undefined ? 'Loading…' : signals.value === null ? 'Unavailable' : '')
+const monitorsAlerting = computed(() => signals.value?.monitors.alerting ?? 0)
+const monitorsWarning = computed(() => signals.value?.monitors.warning ?? 0)
+const slosBreaching = computed(() => signals.value?.slos.breaching ?? 0)
+const anomaliesFiring = computed(() => signals.value?.anomaly_rules.firing ?? 0)
 
-async function loadAttachments() {
-  const [m, s, an] = await Promise.allSettled([
-    api.listMonitors(),
-    api.listSlos(),
-    api.listAnomalyRules(),
-  ])
-  if (m.status === 'fulfilled') monitors.value = m.value.monitors ?? []
-  if (s.status === 'fulfilled') slos.value = s.value.slos ?? []
-  if (an.status === 'fulfilled') anomalyRules.value = an.value.rules ?? []
+async function loadSignals() {
+  const service = serviceName.value
+  const result = await api.serviceSignals(service).catch(() => null)
+  if (service === serviceName.value) signals.value = result
 }
 
-// A monitor is tied to a service in one of two ways depending on its type:
-// apm monitors carry the service directly (query_config.service); log/metric
-// monitors via a filters array pinning service_name.
-function monitorMatchesService(m: Monitor): boolean {
-  const qc = (m.query_config as any) || {}
-  if (typeof qc.service === 'string' && qc.service === serviceName.value) return true
-  const filters = qc.filters || []
-  return Array.isArray(filters) && filters.some((f: any) => {
-    const field = String(f?.field ?? '').toLowerCase()
-    return (field === 'service_name' || field === 'servicename') && String(f?.value) === serviceName.value
-  })
+function refreshService() {
+  loadSignals()
+  return loadData()
 }
-
-const serviceMonitors = computed(() => monitors.value.filter((m) => m.enabled && monitorMatchesService(m)))
-// Monitor states: 'alert' = critical/firing, 'warn' = warning.
-const monitorsAlerting = computed(() => serviceMonitors.value.filter((m) => m.state === 'alert').length)
-const monitorsWarning = computed(() => serviceMonitors.value.filter((m) => m.state === 'warn').length)
-
-const serviceSlos = computed(() => slos.value.filter((s) => s.enabled && s.service_name === serviceName.value))
-const slosBreaching = computed(() => serviceSlos.value.filter((s) => s.state === 'breaching').length)
-
-const serviceAnomalies = computed(() => anomalyRules.value.filter((r) => r.enabled && r.service_name === serviceName.value))
-const anomaliesFiring = computed(() => serviceAnomalies.value.filter((r) => r.state === 'anomalous').length)
 
 // deploys is ordered most-recent-first by the API.
 const lastDeploy = computed(() => deploys.value[0] ?? null)
@@ -253,6 +226,11 @@ function setServiceTab(t: 'endpoints' | 'errors') {
 // Every tab shows service health. The graph and comparison panels belong to Overview.
 async function loadData() {
   const generation = ++loadGeneration
+  overviewController?.abort()
+  overviewRequest = undefined
+  overview.value = undefined
+  endpointsSeen.value = false
+  errorsSeen.value = false
   loading.value = true
   timeseriesError.value = ''
   graphError.value = ''
@@ -265,9 +243,8 @@ async function loadData() {
   chartHover.set(null)
   const filters = svcFilters()
 
-  // A window change refetches sections the user has already scrolled to.
-  if (endpointsSeen.value) loadEndpoints()
-  if (errorsSeen.value) loadErrors()
+  // Only refresh the active table. Overview already includes both default modes.
+  if (activeTab.value === 'endpoints') loadActiveServiceTab()
   if (tracesSeen.value && !tracesLoading.value) loadTraces()
   if (logsSeen.value) loadLogTraces()
   if (funnelsSeen.value) loadSvcFunnels()
@@ -291,14 +268,20 @@ async function loadData() {
 }
 
 // Tab navigation reuses the current window. Refresh and time changes create a new one.
-let overviewGeneration = 0
-async function loadOverview(primary?: Promise<unknown>) {
-  if (!overviewWindow.value || overviewGeneration === loadGeneration) return
-  const generation = loadGeneration
-  overviewGeneration = generation
-  const { from, to } = overviewWindow.value
-  // Give the primary chart and graph priority over the seven secondary reads.
-  const [graph] = await Promise.allSettled([api.serviceGraph(minutes.value), primary])
+function loadOverview(primary?: Promise<unknown>) {
+  if (!overviewWindow.value || overviewRequest) return
+  overviewController = new AbortController()
+  overviewRequest = loadSecondaryCharts(overviewWindow.value, loadGeneration, overviewController.signal, primary)
+}
+
+async function loadSecondaryCharts(
+  { from, to }: { from: string; to: string },
+  generation: number,
+  signal: AbortSignal,
+  primary?: Promise<unknown>,
+) {
+  // Let the primary chart and graph finish before starting the heavier overview.
+  const [graph] = await Promise.allSettled([api.serviceGraph(minutes.value, signal), primary])
   if (generation !== loadGeneration) return
   if (graph.status === 'fulfilled') {
     graphNodes.value = graph.value.nodes
@@ -308,40 +291,20 @@ async function loadOverview(primary?: Promise<unknown>) {
     graphEdges.value = []
     graphError.value = 'The service map could not be loaded. Other service data is still available.'
   }
-  loadSecondaryCharts(from, generation)
+  loadPreviousSeries(from, generation)
   loadDeploys(from, to, generation)
-  loadBriefingSignals(generation)
+  const result = await api.serviceOverview(serviceName.value, minutes.value, detailInterval(), signal).catch(() => null)
+  if (generation === loadGeneration) overview.value = result
 }
 
-// Previous-period overlay + latency histogram. Not needed for first paint.
-async function loadSecondaryCharts(from: string, generation: number) {
-  const prevTo = from
+async function loadPreviousSeries(from: string, generation: number) {
   const prevFrom = new Date(parseUtcTimestamp(from) - minutes.value * 60_000).toISOString()
-  const filters = svcFilters()
-  const requestService = serviceName.value
-  const requestMinutes = minutes.value
-  timeBreakdownLoading.value = true
-  const [tsPrevRes, histRes, breakdownRes, breakdownSeriesRes] = await Promise.allSettled([
-    api.queryTimeseries({
-      time_range: { from: prevFrom, to: prevTo },
-      filters,
-      interval: detailInterval(),
-    }),
-    api.serviceLatencyHistogram(requestService, requestMinutes),
-    api.serviceTimeBreakdown(requestService, requestMinutes),
-    api.serviceTimeBreakdownTimeseries(requestService, requestMinutes, detailInterval()),
-  ])
-
-  // A slow response from a previous service/window must not paint stale data
-  // over the newly selected service. Each secondary panel is independent so a
-  // failing breakdown query cannot blank the latency comparison.
-  if (generation === loadGeneration) {
-    if (tsPrevRes.status === 'fulfilled') timeseriesPrev.value = tsPrevRes.value.buckets as TimeseriesBucket[]
-    if (histRes.status === 'fulfilled') latencyHist.value = histRes.value
-    timeBreakdown.value = breakdownRes.status === 'fulfilled' ? breakdownRes.value : null
-    timeBreakdownSeries.value = breakdownSeriesRes.status === 'fulfilled' ? breakdownSeriesRes.value : null
-    timeBreakdownLoading.value = false
-  }
+  const result = await api.queryTimeseries({
+    time_range: { from: prevFrom, to: from },
+    filters: svcFilters(),
+    interval: detailInterval(),
+  }).catch(() => null)
+  if (result && generation === loadGeneration) timeseriesPrev.value = result.buckets as TimeseriesBucket[]
 }
 
 // Recent spans/logs (the SpanLogTable feed). Lazy: only once scrolled near.
@@ -422,32 +385,17 @@ async function loadLogTraces(append = false) {
   }
 }
 
-// The briefing and default table modes share the same reads, including in-flight
-// ones. A refresh starts a new generation, and a failed read can be retried.
-function oncePerWindow<T>(read: () => Promise<T>) {
-  let generation = -1
-  let result: Promise<T> | undefined
-  return () => {
-    if (generation !== loadGeneration || !result) {
-      generation = loadGeneration
-      const request = read()
-      result = request
-      request.catch(() => { if (result === request) result = undefined })
-    }
-    return result
-  }
-}
-
-const serverEndpoints = oncePerWindow(() => api.serviceEndpoints(serviceName.value, minutes.value, 'server'))
-const endpointErrors = oncePerWindow(() => api.serviceErrors(serviceName.value, minutes.value, 'endpoint'))
-
+// Reuse the briefing even when the tab opens mid-request. Deep links, alternate
+// modes and missing panels only fetch the table the user actually opened.
 async function loadEndpoints() {
   endpointsSeen.value = true
   endpointsLoading.value = true
   const generation = loadGeneration
   const mode = endpointsMode.value
-  const res = await (mode === 'server' ? serverEndpoints() : api.serviceEndpoints(serviceName.value, minutes.value, mode))
-    .catch(() => null)
+  if (mode === 'server') await overviewRequest
+  if (generation !== loadGeneration || mode !== endpointsMode.value) return
+  const cached = mode === 'server' ? overview.value?.endpoints : null
+  const res = cached ?? await api.serviceEndpoints(serviceName.value, minutes.value, mode).catch(() => null)
   if (generation !== loadGeneration || mode !== endpointsMode.value) return
   endpoints.value = res?.endpoints ?? []
   endpointsLoading.value = false
@@ -466,8 +414,10 @@ async function loadErrors() {
   errorsLoading.value = true
   const generation = loadGeneration
   const mode = errorsMode.value
-  const res = await (mode === 'endpoint' ? endpointErrors() : api.serviceErrors(serviceName.value, minutes.value, mode))
-    .catch(() => null)
+  if (mode === 'endpoint') await overviewRequest
+  if (generation !== loadGeneration || mode !== errorsMode.value) return
+  const cached = mode === 'endpoint' ? overview.value?.endpoint_errors : null
+  const res = cached ?? await api.serviceErrors(serviceName.value, minutes.value, mode).catch(() => null)
   if (generation !== loadGeneration || mode !== errorsMode.value) return
   errorGroups.value = res?.groups ?? []
   errorsLoading.value = false
@@ -487,21 +437,6 @@ async function loadDeploys(from: string, to: string, generation: number) {
   } catch {
     if (generation === loadGeneration) deploys.value = []
   }
-}
-
-// The briefing is useful above the fold, but its supporting endpoint/error
-// queries must not delay the primary RED metrics. Load them in parallel after
-// the critical timeseries request has settled.
-async function loadBriefingSignals(generation: number) {
-  briefingSignalsLoading.value = true
-  const [ep, err] = await Promise.allSettled([
-    serverEndpoints(),
-    endpointErrors(),
-  ])
-  if (generation !== loadGeneration) return
-  briefingEndpoints.value = ep.status === 'fulfilled' ? ep.value.endpoints : []
-  briefingErrors.value = err.status === 'fulfilled' ? err.value.groups : []
-  briefingSignalsLoading.value = false
 }
 
 async function initializeService() {
@@ -538,16 +473,20 @@ async function initializeService() {
     return
   }
 
-  const header = loadData()
+  const header = refreshService()
   const generation = loadGeneration
-  if (activeTab.value !== 'overview') loadTabData(activeTab.value)
-  loadAttachments()
+  if (activeTab.value !== 'overview' && activeTab.value !== 'endpoints') loadTabData(activeTab.value)
   await header
   if (generation === loadGeneration) await nextTick(setupLazyObservers)
 }
 
 onMounted(initializeService)
-onUnmounted(() => { loadGeneration++; lazyObservers.forEach((o) => o.disconnect()); lazyObservers = [] })
+onUnmounted(() => {
+  overviewController?.abort()
+  loadGeneration++
+  lazyObservers.forEach((o) => o.disconnect())
+  lazyObservers = []
+})
 watch(serviceName, () => {
   // Vue reuses this component for /services/:serviceName navigation. Clear the
   // previous service immediately so a failed or slow tenant-scoped request can
@@ -556,14 +495,10 @@ watch(serviceName, () => {
   graphEdges.value = []
   timeseries.value = []
   timeseriesPrev.value = []
-  latencyHist.value = null
-  timeBreakdown.value = null
-  timeBreakdownSeries.value = null
-  timeBreakdownLoading.value = false
+  signals.value = undefined
+  overview.value = undefined
   endpoints.value = []
   errorGroups.value = []
-  briefingEndpoints.value = []
-  briefingErrors.value = []
   traces.value = []
   logTraces.value = []
   logNextCursor.value = null
@@ -614,6 +549,8 @@ const healthVerdict = computed(() => {
     if (rate > 0.01) reasons.push(`error rate ${formatPercent(rate)}`)
     return { level: 'degraded', label: 'degraded', reasons }
   }
+  if (signals.value === undefined) return { level: 'nodata', label: 'loading', reasons: ['loading service signals'] }
+  if (signals.value === null) return { level: 'nodata', label: 'unavailable', reasons: ['service signals could not be loaded'] }
   return { level: 'healthy', label: 'healthy', reasons: ['all signals nominal'] }
 })
 
@@ -760,7 +697,7 @@ function summarizeBuckets(buckets: TimeseriesBucket[]): ServiceSummary {
 const summary = computed(() => summarizeBuckets(timeseries.value))
 const previousSummary = computed(() => summarizeBuckets(timeseriesPrev.value))
 
-const timeBreakdownBuckets = computed(() => timeBreakdownSeries.value?.buckets ?? [])
+const timeBreakdownBuckets = computed(() => overview.value?.time_breakdown_timeseries?.buckets ?? [])
 const timeBreakdownDatabases = computed(() => timeBreakdown.value?.databases ?? [])
 const timeBreakdownChartSeries = computed<TimeSeriesPanelSeries[]>(() => {
   const requestCount = timeBreakdown.value?.request_count ?? 0
@@ -830,10 +767,10 @@ function dependencyImpact(e: GraphEdge): number {
 }
 
 const briefingTopEndpoint = computed(() =>
-  [...briefingEndpoints.value].sort((a, b) => endpointImpact(b) - endpointImpact(a))[0] ?? null
+  [...(overview.value?.endpoints?.endpoints ?? [])].sort((a, b) => endpointImpact(b) - endpointImpact(a))[0] ?? null
 )
 const briefingTopError = computed(() =>
-  [...briefingErrors.value].sort((a, b) => b.count - a.count)[0] ?? null
+  [...(overview.value?.endpoint_errors?.groups ?? [])].sort((a, b) => b.count - a.count)[0] ?? null
 )
 const briefingDependency = computed(() =>
   [...svcEdges.value.outgoing].sort((a, b) => dependencyImpact(b) - dependencyImpact(a))[0] ?? null
@@ -879,7 +816,9 @@ const briefingDetail = computed(() => {
   if (ep) parts.push(`${ep.endpoint} has the highest current impact`)
   if (dep && edgeHealth(dep) !== 'healthy') parts.push(`${dep.target} is a ${edgeHealth(dep)} dependency`)
   if (lastDeploy.value) parts.push(`${lastDeploy.value.version ? `v${lastDeploy.value.version}` : 'a deploy'} landed ${relTime(lastDeploy.value.deployed_at)}`)
-  return parts.length ? parts.join(' · ') : 'Traffic, errors, latency, dependencies, and attached signals are within their current thresholds.'
+  if (parts.length) return parts.join(' · ')
+  if (!signals.value || overviewError.value || graphError.value) return 'Some service data is unavailable.'
+  return 'Traffic, errors, latency, dependencies, and attached signals are within their current thresholds.'
 })
 
 const briefingInvestigateTo = computed(() => {
@@ -1311,7 +1250,7 @@ function sfTotalLoss(steps: FunnelResult['steps']): number {
           class="btn-bubbleup"
           title="Identify outlier dimensions in this time window"
         >⬡ BubbleUp</router-link>
-        <button class="refresh-btn" @click="loadData" :disabled="loading">{{ loading ? '...' : 'Refresh' }}</button>
+        <button class="refresh-btn" @click="refreshService" :disabled="loading">{{ loading ? '...' : 'Refresh' }}</button>
       </div>
     </div>
 
@@ -1336,10 +1275,12 @@ function sfTotalLoss(steps: FunnelResult['steps']): number {
     <template v-else>
       <!-- ░░░░ OVERVIEW ░░░░ — health KPIs, attached signals, topology -->
       <section v-show="activeTab === 'overview'" class="svc-panel">
-      <div v-if="timeseriesError || graphError" class="empty-state card" role="alert">
+      <div v-if="timeseriesError || graphError || overviewError || signals === null" class="empty-state card" role="alert">
         <p v-if="timeseriesError">{{ timeseriesError }}</p>
         <p v-if="graphError">{{ graphError }}</p>
-        <button class="refresh-btn" :disabled="loading" @click="loadData">Retry service data</button>
+        <p v-if="overviewError">Some overview panels could not be loaded.</p>
+        <p v-if="signals === null">Monitor, SLO and anomaly counts could not be loaded.</p>
+        <button class="refresh-btn" :disabled="loading" @click="refreshService">Retry service data</button>
       </div>
       <!-- Operational briefing: a concise answer to what changed and where to start. -->
       <section v-if="!timeseriesError" class="svc-briefing" :class="health" aria-labelledby="svc-briefing-title">
@@ -1350,7 +1291,7 @@ function sfTotalLoss(steps: FunnelResult['steps']): number {
             <span class="svc-briefing-window">{{ humanWindow }} vs previous {{ humanWindow }}</span>
           </div>
           <h2 id="svc-briefing-title">{{ briefingHeadline }}</h2>
-          <p>{{ briefingSignalsLoading && !briefingTopEndpoint ? 'Ranking endpoint and error evidence…' : briefingDetail }}</p>
+          <p>{{ overviewLoading && !briefingTopEndpoint ? 'Ranking endpoint and error evidence…' : briefingDetail }}</p>
         </div>
         <router-link
           v-if="features.sre_agent"
@@ -1378,7 +1319,7 @@ function sfTotalLoss(steps: FunnelResult['steps']): number {
           </div>
           <button class="svc-evidence svc-evidence-action" :disabled="!briefingTopEndpoint" @click="exploreBriefingEndpoint">
             <span class="svc-evidence-label">Highest-impact endpoint</span>
-            <strong class="mono svc-evidence-name">{{ briefingTopEndpoint?.endpoint || (briefingSignalsLoading ? 'Ranking…' : 'No endpoint data') }}</strong>
+            <strong class="mono svc-evidence-name">{{ briefingTopEndpoint?.endpoint || (overviewLoading ? 'Ranking…' : overview?.endpoints ? 'No endpoint data' : 'Unavailable') }}</strong>
             <span v-if="briefingTopEndpoint" class="svc-evidence-meta">{{ formatCount(briefingTopEndpoint.req) }} req · {{ formatPercent(epErrorRate(briefingTopEndpoint)) }} err · {{ formatMs(briefingTopEndpoint.p95_ms) }} p95</span>
           </button>
           <button class="svc-evidence svc-evidence-action" :disabled="!briefingDependency" @click="briefingDependency && goToService(briefingDependency.target)">
@@ -1388,7 +1329,7 @@ function sfTotalLoss(steps: FunnelResult['steps']): number {
           </button>
           <button class="svc-evidence svc-evidence-action" :disabled="!briefingTopError" @click="openBriefingErrors">
             <span class="svc-evidence-label">Top error</span>
-            <strong class="mono svc-evidence-name">{{ briefingTopError?.key || (briefingSignalsLoading ? 'Grouping…' : 'No errors') }}</strong>
+            <strong class="mono svc-evidence-name">{{ briefingTopError?.key || (overviewLoading ? 'Grouping…' : overview?.endpoint_errors ? 'No errors' : 'Unavailable') }}</strong>
             <span v-if="briefingTopError" class="svc-evidence-meta">{{ formatCount(briefingTopError.count) }} occurrences · {{ relTime(briefingTopError.last_seen) }}</span>
           </button>
         </div>
@@ -1427,19 +1368,19 @@ function sfTotalLoss(steps: FunnelResult['steps']): number {
         <router-link :to="{ path: '/alerts', query: { service: serviceName } }" class="svc-attach-tile" :class="{ crit: monitorsAlerting > 0, warn: monitorsAlerting === 0 && monitorsWarning > 0 }">
           <div class="svc-attach-top">
             <span class="svc-attach-label">Monitors</span>
-            <span class="svc-attach-dot" :class="monitorsAlerting > 0 ? 'crit' : (monitorsWarning > 0 ? 'warn' : (serviceMonitors.length ? 'ok' : 'none'))" />
+            <span class="svc-attach-dot" :class="monitorsAlerting > 0 ? 'crit' : (monitorsWarning > 0 ? 'warn' : (signals?.monitors.total ? 'ok' : 'none'))" />
           </div>
-          <div class="svc-attach-value mono">{{ serviceMonitors.length || '—' }}</div>
-          <div class="svc-attach-sub">{{ serviceMonitors.length === 0 ? 'no monitors' : (monitorsAlerting > 0 ? `${monitorsAlerting} alerting` : (monitorsWarning > 0 ? `${monitorsWarning} warning` : 'all clear')) }}</div>
+          <div class="svc-attach-value mono">{{ signals?.monitors.total || '—' }}</div>
+          <div class="svc-attach-sub">{{ signalStatus || (signals?.monitors.total === 0 ? 'no monitors' : (monitorsAlerting > 0 ? `${monitorsAlerting} alerting` : (monitorsWarning > 0 ? `${monitorsWarning} warning` : 'all clear'))) }}</div>
         </router-link>
 
         <router-link :to="{ path: '/slos', query: { service: serviceName } }" class="svc-attach-tile" :class="{ crit: slosBreaching > 0 }">
           <div class="svc-attach-top">
             <span class="svc-attach-label">SLOs</span>
-            <span class="svc-attach-dot" :class="slosBreaching > 0 ? 'crit' : (serviceSlos.length ? 'ok' : 'none')" />
+            <span class="svc-attach-dot" :class="slosBreaching > 0 ? 'crit' : (signals?.slos.total ? 'ok' : 'none')" />
           </div>
-          <div class="svc-attach-value mono">{{ serviceSlos.length || '—' }}</div>
-          <div class="svc-attach-sub">{{ serviceSlos.length === 0 ? 'no SLOs' : (slosBreaching > 0 ? `${slosBreaching} breaching` : 'compliant') }}</div>
+          <div class="svc-attach-value mono">{{ signals?.slos.total || '—' }}</div>
+          <div class="svc-attach-sub">{{ signalStatus || (signals?.slos.total === 0 ? 'no SLOs' : (slosBreaching > 0 ? `${slosBreaching} breaching` : 'compliant')) }}</div>
         </router-link>
 
         <router-link :to="{ path: '/deploys', query: { service: serviceName } }" class="svc-attach-tile">
@@ -1454,10 +1395,10 @@ function sfTotalLoss(steps: FunnelResult['steps']): number {
         <router-link :to="{ path: '/anomaly', query: { service: serviceName } }" class="svc-attach-tile" :class="{ warn: anomaliesFiring > 0 }">
           <div class="svc-attach-top">
             <span class="svc-attach-label">Anomalies</span>
-            <span class="svc-attach-dot" :class="anomaliesFiring > 0 ? 'warn' : (serviceAnomalies.length ? 'ok' : 'none')" />
+            <span class="svc-attach-dot" :class="anomaliesFiring > 0 ? 'warn' : (signals?.anomaly_rules.total ? 'ok' : 'none')" />
           </div>
-          <div class="svc-attach-value mono">{{ serviceAnomalies.length || '—' }}</div>
-          <div class="svc-attach-sub">{{ serviceAnomalies.length === 0 ? 'no rules' : (anomaliesFiring > 0 ? `${anomaliesFiring} firing` : 'normal') }}</div>
+          <div class="svc-attach-value mono">{{ signals?.anomaly_rules.total || '—' }}</div>
+          <div class="svc-attach-sub">{{ signalStatus || (signals?.anomaly_rules.total === 0 ? 'no rules' : (anomaliesFiring > 0 ? `${anomaliesFiring} firing` : 'normal')) }}</div>
         </router-link>
       </div>
 
@@ -1528,7 +1469,8 @@ function sfTotalLoss(steps: FunnelResult['steps']): number {
           :markers="latencyDistributionMarkers"
           :min-label="histMinLabel"
           :max-label="histMaxLabel"
-          :loading="timeBreakdownLoading && !latencyHist"
+          :error="histogramError"
+          :loading="overviewLoading"
           role="button"
           tabindex="0"
           @click="openChart('hist')"
@@ -1554,10 +1496,12 @@ function sfTotalLoss(steps: FunnelResult['steps']): number {
           source-label="Spans"
           :range-label="humanWindow"
           :series="timeBreakdownChartSeries"
+          :show-chart-when-empty="!!timeBreakdown?.request_count"
+          :error="!overviewLoading && !timeBreakdown && !overview?.time_breakdown_timeseries ? 'Time breakdown could not be loaded.' : null"
           display-mode="stacked-bars"
           :bucket-seconds="serviceQueryBucketSeconds(minutes)"
           :time-domain="{ from: parseUtcTimestamp(windowFrom) / 1000, to: parseUtcTimestamp(windowTo) / 1000 }"
-          :loading="timeBreakdownLoading"
+          :loading="overviewLoading"
           unit="ms"
         >
           <template #details>
@@ -1993,7 +1937,8 @@ function sfTotalLoss(steps: FunnelResult['steps']): number {
               :markers="latencyDistributionMarkers"
               :min-label="histMinLabel"
               :max-label="histMaxLabel"
-              :loading="timeBreakdownLoading && !latencyHist"
+              :error="histogramError"
+              :loading="overviewLoading"
             />
 
             <template v-else>
