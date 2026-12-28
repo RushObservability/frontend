@@ -1247,6 +1247,13 @@ export interface CorrelationResponse {
   logs: CorrelationLog[]
 }
 
+export interface AnomalyEventEvidence {
+  logs: Pick<LogRecord, 'Timestamp' | 'ServiceName' | 'SeverityText' | 'Body' | 'TraceId'>[] | null
+  spans: Pick<RushEvent, 'timestamp' | 'service_name' | 'trace_id' | 'status' | 'duration_ns'
+    | 'http_method' | 'http_path' | 'http_status_code' | 'event_names' | 'event_timestamps' | 'event_attributes'>[] | null
+  meta: { partial: boolean }
+}
+
 // ── RUM types ──
 
 export interface RumRecord {

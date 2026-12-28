@@ -116,8 +116,7 @@ test('preview groups metric names while preserving the chart order', async ({ pa
   expect(queries).toEqual(['sum by (__name__)({__name__=~"^(cpu_idle|cpu_user)$"})'])
 })
 
-test('event charts share one range query and match service names literally', async ({ page }) => {
-  const names = ['api.v2', 'checkout+blue']
+async function stubEvent(page: Page, names = ['api.v2', 'checkout+blue']) {
   const now = new Date().toISOString()
   await stub(page, '', [])
   await page.route('**/api/v1/anomaly-rules/demo', route => route.fulfill({ json: {
@@ -127,21 +126,82 @@ test('event charts share one range query and match service names literally', asy
       created_at: now, message: 'High', value: 100, deviation: 2, expected: 10 }],
   } }))
   await page.route('**/api/v1/anomaly-events/event/correlations', route => route.fulfill({ json: {
-    status_code: 502, window_from: now, window_to: now, services: names.map(name => ({ name, total: 5 })), logs: [],
+    status_code: 502, window_from: now, window_to: now, services: names.map(name => ({ name, total: 5 })),
+    logs: ['Timed out', 'Retrying'].map(body => ({ timestamp: '2026-10-07 12:30:00.123456000', service_name: names[0],
+      trace_id: 'abc', severity_text: 'WARN', body })),
   } }))
   const queries: string[] = []
   await page.route('**/api/v1/query/execute', async route => {
     const query = queryUrl(route.request()).searchParams.get('query')
-    if (!query) return route.fulfill({ body: queryReply(route, { rows: [] }) })
+    if (!query) throw new Error('Unexpected per-service evidence query')
     queries.push(query)
     const result = [...names].reverse().map(service_name => ({ metric: { service_name },
       values: Array.from({ length: 20 }, (_, i) => [Date.now() / 1000 + i, '1']) }))
     await route.fulfill({ body: queryReply(route, { status: 'success', data: { resultType: 'matrix', result } }) })
   })
-  await page.goto('/anomaly/rules/demo?event=event')
-  const charts = page.locator('.corr-chart-card')
-  await expect(charts).toHaveCount(2)
-  await expect(charts.first()).toContainText(names[0]!)
-  expect(queries).toHaveLength(2)
-  expect(queries[1]).toBe('sum by (service_name)(rate(requests_total{status_code="502", service_name=~"^(api\\\\.v2|checkout\\\\+blue)$"}[5m]))')
+  return { names, queries }
+}
+
+test.describe('anomaly detail', () => {
+  test.use({ timezoneId: 'America/Los_Angeles' })
+
+  test('batches chart and evidence reads while preserving literal service names', async ({ page }) => {
+    const { names, queries } = await stubEvent(page)
+    const batches: unknown[] = []
+    const ts = Date.parse('2026-10-07T12:30:00Z') * 1_000_000
+    await page.route('**/api/v1/anomaly-events/event/evidence', route => {
+      expect(route.request().method()).toBe('POST')
+      batches.push(route.request().postDataJSON())
+      return route.fulfill({ json: {
+        logs: [{ Timestamp: ts + 123_456_000, ServiceName: names[0], SeverityText: 'WARN', Body: 'Timed out', TraceId: 'abc' }],
+        spans: [{ timestamp: ts, service_name: names[1], trace_id: 'def', status: 'STATUS_CODE_ERROR',
+          duration_ns: 12_000_000, http_method: 'GET', http_path: '/pay', http_status_code: 502,
+          event_names: ['exception'], event_timestamps: [ts + 500_000_000], event_attributes: ['{"type":"Timeout"}'] }],
+        meta: { partial: false },
+      } })
+    })
+    await page.goto('/anomaly/rules/demo?event=event')
+    const rows = page.locator('.corr-logs-row')
+    await expect(rows.locator('.cl-body')).toContainText(['exception type=Timeout', 'Timed out', 'Retrying', 'GET /pay 502 (12ms)'])
+    await expect(rows).toHaveCount(4)
+    await expect(rows.first().locator('.trace-link')).toHaveAttribute('href', '/trace/def')
+    expect(batches).toEqual([{ services: names }])
+    const charts = page.locator('.corr-chart-card')
+    await expect(charts).toHaveCount(2)
+    await expect(charts.first()).toContainText(names[0]!)
+    expect(queries).toHaveLength(2)
+    expect(queries[1]).toBe('sum by (service_name)(rate(requests_total{status_code="502", service_name=~"^(api\\\\.v2|checkout\\\\+blue)$"}[5m]))')
+  })
+
+  test('shows partial evidence without retrying per service', async ({ page }) => {
+    await stubEvent(page)
+    await page.route('**/api/v1/anomaly-events/event/evidence', route => route.fulfill({ json: {
+      logs: [{ Timestamp: Date.now() * 1_000_000, ServiceName: 'api.v2', Body: 'Still available', SeverityText: 'INFO', TraceId: '' }],
+      spans: null, meta: { partial: true },
+    } }))
+    await page.goto('/anomaly/rules/demo?event=event')
+    const panel = page.locator('.corr-logs-section')
+    await expect(panel).toContainText('Could not load spans.')
+    await expect(panel).toContainText('Still available')
+    await expect(panel).toContainText('Retrying')
+  })
+
+  test('keeps invalid service names from breaking the entire batch', async ({ page }) => {
+    await stubEvent(page, ['api.v2', ' ', 'é'.repeat(513)])
+    await page.route('**/api/v1/anomaly-events/event/evidence', route => {
+      expect(route.request().postDataJSON()).toEqual({ services: ['api.v2'] })
+      return route.fulfill({ json: { logs: [], spans: [], meta: { partial: false } } })
+    })
+    await page.goto('/anomaly/rules/demo?event=event')
+    await expect(page.locator('.corr-logs-section')).toContainText('Some service names were blank or too long to query.')
+  })
+
+  test('keeps correlation logs when the batch fails', async ({ page }) => {
+    await stubEvent(page)
+    await page.route('**/api/v1/anomaly-events/event/evidence', route => route.fulfill({ status: 503 }))
+    await page.goto('/anomaly/rules/demo?event=event')
+    const panel = page.locator('.corr-logs-section')
+    await expect(panel).toContainText('Could not load service logs and spans.')
+    await expect(panel.locator('.corr-logs-row')).toHaveCount(2)
+  })
 })

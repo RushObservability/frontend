@@ -74,6 +74,7 @@ import type {
   AnomalyEvent,
   AnomalyEventWithRule,
   CorrelationResponse,
+  AnomalyEventEvidence,
   AIAnalysisResponse,
   RumRecord,
   RumVitalsSummary,
@@ -1327,6 +1328,13 @@ export function useApi() {
     return await request(`/anomaly-events/${encodePathSegment(eventId)}/correlations`)
   }
 
+  async function getEventEvidence(eventId: string, services: string[]): Promise<AnomalyEventEvidence> {
+    return await request(`/anomaly-events/${encodePathSegment(eventId)}/evidence`, {
+      method: 'POST',
+      body: JSON.stringify({ services }),
+    })
+  }
+
   async function analyzeAnomalyEvent(eventId: string, additionalContext?: string): Promise<AIAnalysisResponse> {
     return await request(`/anomaly-events/${encodePathSegment(eventId)}/analyze`, {
       method: 'POST',
@@ -2403,7 +2411,7 @@ export function useApi() {
     listMaintenanceWindows, createMaintenanceWindow, deleteMaintenanceWindow,
     listFunnels, createFunnel, deleteFunnel, runFunnel,
     listSlos, createSlo, getSlo, updateSlo, replaceSloMaintenanceExclusions, deleteSlo, listSloEvents,
-    listAnomalyRules, createAnomalyRule, getAnomalyRule, updateAnomalyRule, deleteAnomalyRule, listAllAnomalyEvents, getAnomalyEvent, getEventCorrelations, analyzeAnomalyEvent,
+    listAnomalyRules, createAnomalyRule, getAnomalyRule, updateAnomalyRule, deleteAnomalyRule, listAllAnomalyEvents, getAnomalyEvent, getEventCorrelations, getEventEvidence, analyzeAnomalyEvent,
     listDeploys, createDeploy, queryProfiles, profileSeries,
     listApiKeys, createApiKey, deleteApiKey,
     listServiceLinks, createServiceLink, deleteServiceLink,
