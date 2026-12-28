@@ -180,6 +180,13 @@ const router = createRouter({
     {
       path: '/rum/:appName',
       name: 'rum-detail',
+      // Old session links should never start an overview read or change the saved lookback.
+      beforeEnter: to => {
+        const sessionId = to.query.session
+        if (typeof sessionId === 'string' && sessionId) {
+          return { name: 'rum-session', params: { appName: to.params.appName, sessionId }, replace: true }
+        }
+      },
       component: () => import('./views/RumDetailView.vue'),
       props: true,
     },
