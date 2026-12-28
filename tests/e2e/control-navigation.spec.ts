@@ -104,3 +104,17 @@ test('Settings app navigation exposes the same Control submenu', async ({ page }
   await expect(page).toHaveURL(/\/telemetry-quality/)
   await expect(page.getByRole('complementary', { name: 'Primary navigation' }).getByRole('button', { name: 'Telemetry management', exact: true })).toHaveAttribute('aria-expanded', 'true')
 })
+
+test('Integrations uses the app license and tenant flags for its default route', async ({ page }) => {
+  await stubShell(page)
+  await page.addInitScript(() => localStorage.setItem('rush:v2:control-nav-test:default:rush-argocd-enabled', 'true'))
+  const calls: string[] = []
+  page.on('request', request => calls.push(new URL(request.url()).pathname))
+  await page.route('**/api/v1/features', route => route.fulfill({ json: { argocd: true } }))
+  await page.goto('/integrations')
+  await expect(page).toHaveURL(/\/integrations\/argocd\/applications$/)
+  await expect.poll(() => calls.includes('/api/v1/argocd/applications')).toBe(true)
+  for (const path of ['/api/v1/license', '/api/v1/features']) {
+    expect(calls.filter(url => url === path)).toHaveLength(1)
+  }
+})

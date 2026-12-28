@@ -57,6 +57,26 @@ async function stubUsers(page: Page, count = 86, failGroups = false) {
   return state
 }
 
+test('loads visible memberships once and searches groups across all pages', async ({ page }) => {
+  const lookups: string[] = []
+  page.on('request', request => {
+    const match = new URL(request.url()).pathname.match(/^\/api\/v1\/users\/(\d+)\/groups$/)
+    if (match) lookups.push(match[1]!)
+  })
+  await stubUsers(page, 86)
+  expect(lookups).toHaveLength(25)
+  await page.getByRole('button', { name: 'Next page of users' }).click()
+  await expect(page.locator('#user-directory-table')).toContainText('demo-user-025')
+  expect(lookups).toHaveLength(50)
+  await page.getByRole('button', { name: 'Previous page of users' }).click()
+  await expect(page.locator('#user-directory-table')).toContainText('admin@example.com')
+  expect(lookups).toHaveLength(50)
+  await page.getByRole('searchbox', { name: 'Search users' }).fill('Viewers demo-user-085')
+  await expect(page.locator('#user-directory-table')).toContainText('Alex Chen')
+  expect(lookups).toHaveLength(86)
+  expect(new Set(lookups).size).toBe(86)
+})
+
 test('paginates all users and searches beyond the current page', async ({ page }) => {
   await stubUsers(page)
   const rows = page.locator('#user-directory-table tbody tr')

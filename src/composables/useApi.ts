@@ -2067,10 +2067,6 @@ export function useApi() {
 
   // ── Feature flags / app settings ──
 
-  async function getFeatures(): Promise<{ argocd: boolean; sre_agent: boolean; export_max_rows: number; deploy_markers: boolean; rum: boolean }> {
-    return await request('/features')
-  }
-
   async function getRuntimeConfig(): Promise<{
     tenant: string
     runtime: Array<{ key: string; value: string | null; configured: boolean; sensitive: boolean; source: 'environment' | 'default' }>
@@ -2078,19 +2074,11 @@ export function useApi() {
     return await request('/settings/config')
   }
 
-  async function getDeployMarkersSetting(): Promise<{ enabled: boolean }> {
-    return await request('/settings/deploy-markers')
-  }
-
   async function setDeployMarkersEnabled(enabled: boolean): Promise<{ enabled: boolean }> {
     return await request('/settings/deploy-markers', {
       method: 'PUT',
       body: JSON.stringify({ enabled }),
     })
-  }
-
-  async function getRumSetting(): Promise<{ enabled: boolean }> {
-    return await request('/settings/rum')
   }
 
   async function setRumEnabled(enabled: boolean): Promise<{ enabled: boolean }> {
@@ -2428,7 +2416,7 @@ export function useApi() {
     listInvestigationSessions, getInvestigationSession, deleteInvestigationSession, listInvestigationTemplates,
     bubbleUp,
     listMonitors, getMonitor, createMonitor, updateMonitor, deleteMonitor, listMonitorEvents, previewMonitor, forecastSeries, muteMonitor, unmuteMonitor, monitorAutocomplete, monitorSuggest,
-    getFeatures, getRuntimeConfig, setExportMaxRows, getQueryLimits, setQueryLimits, getSreAgentSettings, setSreAgentSettings, getSreAgentModels, getSreAgentOptions, setSreAgentEnabled, setSreAgentTenantAccess, listLlmProviders, createLlmProvider, updateLlmProvider, deleteLlmProvider, discoverLlmModels, listLlmModels, createLlmModel, updateLlmModel, deleteLlmModel, getDeployMarkersSetting, setDeployMarkersEnabled, getRumSetting, setRumEnabled, getCloudwatchSetting, setCloudwatchSetting, exportExplore,
+    getRuntimeConfig, setExportMaxRows, getQueryLimits, setQueryLimits, getSreAgentSettings, setSreAgentSettings, getSreAgentModels, getSreAgentOptions, setSreAgentEnabled, setSreAgentTenantAccess, listLlmProviders, createLlmProvider, updateLlmProvider, deleteLlmProvider, discoverLlmModels, listLlmModels, createLlmModel, updateLlmModel, deleteLlmModel, setDeployMarkersEnabled, setRumEnabled, getCloudwatchSetting, setCloudwatchSetting, exportExplore,
     listMetricFirewall, previewMetricFirewall, createMetricFirewall, updateMetricFirewall, deleteMetricFirewall,
     previewTraceSampling, traceSamplingOptions, getTraceSamplingDraft, saveTraceSamplingDraft,
   }

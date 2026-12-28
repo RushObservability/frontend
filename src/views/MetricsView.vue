@@ -483,19 +483,20 @@ function handleUnifiedKeydown(e: KeyboardEvent) {
 }
 
 // ═══ Load helpers ═══
-async function loadHelpers() {
+async function loadMetricNames() {
   try {
-    const [namesResult, labelsResult] = await Promise.allSettled([
-      api.promLabelValues('__name__'),
-      api.promLabels(),
-    ])
-    if (namesResult.status === 'fulfilled') {
-      metricNames.value = namesResult.value.sort()
-    }
-    if (labelsResult.status === 'fulfilled') {
-      labelNames.value = labelsResult.value.filter(l => l !== '__name__').sort()
-    }
+    metricNames.value = (await api.promLabelValues('__name__')).sort()
   } catch { /* helpers optional */ }
+}
+
+// The card browser only needs metric names. Fetch label hints on first use of the editor.
+let labelsRequested = false
+async function loadLabelHints() {
+  if (viewMode.value !== 'query' || labelsRequested || !metricsEnabled.value) return
+  labelsRequested = true
+  try {
+    labelNames.value = (await api.promLabels()).filter(l => l !== '__name__').sort()
+  } catch { labelsRequested = false }
 }
 
 // ═══ Share link ═══
@@ -577,7 +578,8 @@ onMounted(async () => {
   labelCache.clear()
   const validRange = restoreFromUrl()
   if (!canShareQuery(route.query)) await router.replace({ query: publicQueryParams(route.query) })
-  loadHelpers()
+  if (metricsEnabled.value) loadMetricNames()
+  loadLabelHints()
   await nextTick()
   initializingTimeRange = false
   if (validRange && query.value.trim()) executeQuery()
@@ -594,6 +596,7 @@ watch([activeTab, selectedPreset, customRange], () => {
 })
 
 watch(viewMode, () => {
+  loadLabelHints()
   syncUrlState()
 })
 </script>

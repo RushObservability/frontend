@@ -213,7 +213,9 @@ const MAX_LOADED_SPAN_ROWS = 10_000
 // appended page or one hydrated row does not rebuild every other entry.
 const otelLogEntryCache = new WeakMap<LogRecord, LogEntry>()
 const logViews = ref<LogView[]>([])
-const logViewsLoading = ref(true)
+const logViewsLoading = ref(false)
+let searchReady = false
+let logViewsRequested = false
 const logViewsError = ref('')
 const selectedLogViewId = ref(typeof route.query.log_view === 'string' ? route.query.log_view : '')
 const selectedLogView = computed(() => logViews.value.find(view => logViewKey(view) === selectedLogViewId.value))
@@ -234,6 +236,7 @@ const logGridStyle = computed(() => ({
 let logViewLoadGeneration = 0
 
 async function loadLogViews() {
+  logViewsRequested = true
   const generation = ++logViewLoadGeneration
   logViewsLoading.value = true; logViewsError.value = ''; logViews.value = []
   try {
@@ -241,6 +244,7 @@ async function loadLogViews() {
     if (generation === logViewLoadGeneration) logViews.value = response.views
   } catch { if (generation === logViewLoadGeneration) logViewsError.value = 'Could not load log views.' }
   finally { if (generation === logViewLoadGeneration) logViewsLoading.value = false }
+  return generation === logViewLoadGeneration
 }
 
 function getLogFilters(active: Filter[]): Filter[] {
@@ -372,7 +376,7 @@ async function fetchOtelLogs() {
 }
 
 async function livePoll({ signal }: PollingRunContext) {
-  if (logViewsLoading.value || (viewMode.value === 'logs' && logViewUnavailable.value)) return
+  if (viewMode.value === 'logs' && (logViewsLoading.value || logViewUnavailable.value)) return
   if (livePolling || !liveMode.value) return
   livePolling = true
   try {
@@ -1281,8 +1285,18 @@ async function checkSpanModeFallback(activeFilters: Filter[], search: string | u
 }
 
 async function search(opts?: { skipHistory?: boolean }) {
-  if (logViewsLoading.value || alertScopeError.value || serviceTagError.value
+  if (!searchReady || alertScopeError.value || serviceTagError.value
     || (alertScope.value && (alertScope.value.query.kind === 'log') !== (viewMode.value === 'logs'))) return
+  // Resolve saved log filters before querying logs, without delaying traces.
+  if (viewMode.value === 'logs') {
+    if (logViewsLoading.value) return
+    if (!logViewsRequested) {
+      stopLive()
+      activeSearchController?.abort()
+      const current = await loadLogViews()
+      if (!current || viewMode.value !== 'logs') return
+    }
+  }
   if (viewMode.value === 'logs' && logViewUnavailable.value) {
     stopLive(); activeSearchController?.abort()
     otelLogs.value = []; histogram.value = []; total.value = 0; nextCursor.value = null
@@ -1485,6 +1499,8 @@ watch([() => viewMode.value, () => results.value.length], () => {
 })
 
 onUnmounted(() => {
+  searchReady = false
+  logViewLoadGeneration++
   acGeneration++
   if (acDebounce) clearTimeout(acDebounce)
   if (acBlurTimer) clearTimeout(acBlurTimer)
@@ -4079,7 +4095,7 @@ function restoreFromUrl() {
 const showExportDialog = ref(false)
 const exportFormat = ref<'csv' | 'json'>('csv')
 const exportRowCount = ref(1000)
-const exportMaxRows = ref(1000)
+const exportMaxRows = computed(() => features.value.export_max_rows || 1000)
 const exporting = ref(false)
 const exportError = ref<string | null>(null)
 
@@ -4151,9 +4167,8 @@ onMounted(async () => {
   restoreFromUrl()
   if (!canShareQuery(route.query)) await router.replace({ query: publicQueryParams(route.query) })
   await restoreSavedQueryLink()
-  await loadLogViews()
+  searchReady = true
   loadServices()
-  api.getFeatures().then(f => { exportMaxRows.value = f.export_max_rows || 1000 }).catch(() => { /* keep default */ })
   await search()
 
   if (pendingLatencyDeepLink.value && viewMode.value === 'spans') {
@@ -4242,10 +4257,11 @@ watch([activeTenant, storageUserId], async () => {
   // Clearing it here would briefly issue an unfiltered All logs request.
   customLogColumns.value = null
   otelLogs.value = []; results.value = []; nextCursor.value = null; total.value = 0
-  const tenant = activeTenant.value
-  const userId = storageUserId.value
-  await loadLogViews()
-  if (tenant !== activeTenant.value || userId !== storageUserId.value) return
+  logViewLoadGeneration++
+  logViewsRequested = false
+  logViewsLoading.value = false
+  logViews.value = []
+  logViewsError.value = ''
   await search({ skipHistory: true })
 })
 

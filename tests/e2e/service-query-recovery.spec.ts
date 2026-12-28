@@ -9,6 +9,7 @@ async function stub(page: Page, chartBuckets = 1) {
     if (path === '/api/v1/auth/me') body = { user: { id: 'service-reader', username: 'reader', role: 'admin' } }
     if (path === '/api/v1/tenants') body = { tenants: [{ id: 'default', name: 'default', enabled: true }] }
     if (path === '/api/v1/suggest/service_name') body = ['payments']
+    if (path === '/api/v1/query') body = { rows: [], total: 0 }
     if (path === '/api/v1/services/graph') {
       if (state.failGraph) { await route.fulfill({ status: 503, body: 'unavailable' }); return }
       body = { nodes: [{ service_name: 'payments', request_count: 120, error_count: 6 }], edges: [] }
@@ -40,6 +41,25 @@ async function stub(page: Page, chartBuckets = 1) {
   })
   return state
 }
+
+test('service logs load without Overview and reuse it after opening it once', async ({ page }) => {
+  const calls: string[] = []
+  page.on('request', request => calls.push(queryUrl(request).pathname))
+  const state = await stub(page)
+  await page.goto('/services/payments?tab=logs')
+  await expect(page.locator('.health-badge')).toHaveText('degraded')
+  await expect.poll(() => calls.includes('/api/v1/query')).toBe(true)
+  expect(state.intervals).toHaveLength(1)
+  expect(calls.filter(path => path.startsWith('/api/v1/services/'))).toEqual([])
+  const overview = page.getByRole('tab', { name: 'Overview' })
+  await overview.click()
+  await expect.poll(() => state.intervals.length).toBe(2)
+  await page.getByRole('tab', { name: 'Logs' }).click()
+  await overview.click()
+  await expect(page.locator('.svc-stats-row')).toBeVisible()
+  expect(calls.filter(path => path === '/api/v1/services/graph')).toHaveLength(1)
+  expect(calls.filter(path => path === '/api/v1/features')).toHaveLength(1)
+})
 
 for (const [minutes, interval] of [[15, '1m'], [60, '1m'], [180, '5m'], [1440, '15m'], [10080, '1h']] as const) {
   test(`service overview loads a supported interval for ${minutes}m`, async ({ page }) => {

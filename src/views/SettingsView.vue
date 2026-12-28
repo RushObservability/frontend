@@ -171,17 +171,6 @@ function navHash(hash: string) {
 function setTab(id: SettingsTabId) {
   activeTab.value = id
   navHash(id === 'agent' ? `#agent/${activeAgentSubtab.value}` : `#${id}`)
-  if (id === 'config' && !runtimeConfig.value) loadRuntimeConfig()
-  if (id === 'performance' && isAdmin.value && !queryLimits.value) loadQueryLimits()
-  if (id === 'alerting' && !alertChannelsLoaded.value) {
-    loadAlertChannels()
-  }
-  if (id === 'firewall' && !firewallLoaded.value) {
-    loadFirewallRules()
-  }
-  if (id === 'agent' && !agentBudgetLoaded.value) {
-    loadAgentBudget()
-  }
   if (id === 'integrations') {
     integrationsExpanded.value = true
   }
@@ -243,7 +232,10 @@ function onHashChange() {
     return
   }
   const { tab, sub } = parseHash()
-  if (!tab) return
+  if (!tab) {
+    if (!window.location.hash) activeTab.value = 'general'
+    return
+  }
   if (tab !== activeTab.value) activeTab.value = tab
   if (tab === 'integrations') {
     integrationsExpanded.value = true
@@ -256,8 +248,6 @@ function onHashChange() {
     activeIntegration.value = integration.key
   }
   if (tab === 'agent') activeAgentSubtab.value = validAgentSubtab(sub)
-  if (tab === 'config' && !runtimeConfig.value) loadRuntimeConfig()
-  if (tab === 'performance' && isAdmin.value && !queryLimits.value) loadQueryLimits()
 }
 
 watch(() => route.hash, onHashChange)
@@ -268,12 +258,9 @@ const exportMaxRowsSaving = ref(false)
 const exportMaxRowsSaved = ref(false)
 const exportMaxRowsError = ref<string | null>(null)
 
-async function loadExportMaxRows() {
-  try {
-    const f = await api.getFeatures()
-    exportMaxRows.value = f.export_max_rows || 1000
-  } catch { /* keep default */ }
-}
+watch(() => features.value.export_max_rows, value => {
+  exportMaxRows.value = value || 1000
+}, { immediate: true })
 
 async function saveExportMaxRows() {
   exportMaxRowsError.value = null
@@ -283,6 +270,7 @@ async function saveExportMaxRows() {
   try {
     const r = await api.setExportMaxRows(value)
     exportMaxRows.value = r.export_max_rows
+    features.value.export_max_rows = r.export_max_rows
     exportMaxRowsSaved.value = true
     setTimeout(() => { exportMaxRowsSaved.value = false }, 2000)
   } catch (e: any) {
@@ -365,15 +353,8 @@ function formatRangeSeconds(seconds: number): string {
 }
 
 // ── Deploy markers on charts (display toggle) ──
-const deployMarkersEnabled = ref(true)
+const deployMarkersEnabled = computed(() => features.value.deploy_markers !== false)
 const deployMarkersSaving = ref(false)
-
-async function loadDeployMarkersSetting() {
-  try {
-    const r = await api.getDeployMarkersSetting()
-    deployMarkersEnabled.value = r.enabled
-  } catch { /* keep default */ }
-}
 
 async function toggleDeployMarkers() {
   if (deployMarkersSaving.value) return
@@ -381,23 +362,14 @@ async function toggleDeployMarkers() {
   const next = !deployMarkersEnabled.value
   try {
     const r = await api.setDeployMarkersEnabled(next)
-    deployMarkersEnabled.value = r.enabled
-    // Refresh shared feature flags so service charts react without a reload.
-    await loadFeatures()
+    features.value.deploy_markers = r.enabled
   } catch { /* leave toggle as-is */ } finally {
     deployMarkersSaving.value = false
   }
 }
 
-const rumEnabled = ref(true)
+const rumEnabled = computed(() => features.value.rum !== false)
 const rumSaving = ref(false)
-
-async function loadRumSetting() {
-  try {
-    const r = await api.getRumSetting()
-    rumEnabled.value = r.enabled
-  } catch { /* keep default */ }
-}
 
 async function toggleRum() {
   if (rumSaving.value) return
@@ -405,9 +377,7 @@ async function toggleRum() {
   const next = !rumEnabled.value
   try {
     const r = await api.setRumEnabled(next)
-    rumEnabled.value = r.enabled
-    // Refresh shared feature flags so the RUM nav item hides/shows live.
-    await loadFeatures()
+    features.value.rum = r.enabled
   } catch { /* leave toggle as-is */ } finally {
     rumSaving.value = false
   }
@@ -1397,8 +1367,7 @@ async function toggleTenantEnabled(id: string, enabled: boolean) {
 }
 
 // ── Tenant ingest-signal state ──
-// Per-tenant { signals, dropped } loaded alongside retention; mirrors the
-// tenantRetentionMap pattern. Default all-enabled when not yet loaded.
+// The tenant list already supplies the flags. Only disabled signals show drop counts.
 const tenantSignalsMap = ref<Record<string, TenantSignals>>({})
 // Create-form signal toggles (all default ON).
 const newSignalLogs = ref(true)
@@ -1416,19 +1385,17 @@ const SIGNAL_DEFS: { key: 'logs' | 'apm' | 'metrics' | 'rum' | 'profiles'; label
 ]
 
 async function loadAllTenantSignals() {
-  const results = await settleWithLimit(tenants.value, TENANT_DETAIL_CONCURRENCY,
-    async (t) => ({ id: t.id, signals: await api.getTenantSignals(t.id) }))
-  const next = { ...tenantSignalsMap.value }
-  for (const result of results) {
-    if (result.status === 'fulfilled') next[result.value.id] = result.value.signals
-  }
-  tenantSignalsMap.value = next
+  await settleWithLimit(tenants.value, TENANT_DETAIL_CONCURRENCY, async t => {
+    if (SIGNAL_DEFS.every(({ key }) => t.signals?.[key] === true)) return
+    const detail = await api.getTenantSignals(t.id)
+    // A toggle saved during the read takes precedence.
+    tenantSignalsMap.value[t.id] ??= detail
+  })
 }
 
-// Effective enabled flag for a tenant signal (defaults true if not loaded).
-function signalEnabled(tenantId: string, key: 'logs' | 'apm' | 'metrics' | 'rum' | 'profiles'): boolean {
-  const s = tenantSignalsMap.value[tenantId]?.signals
-  return s?.[key] !== false
+function signalEnabled(tenant: Tenant, key: keyof TenantSignals['signals']): boolean {
+  const flags = tenantSignalsMap.value[tenant.id]?.signals ?? tenant.signals
+  return flags?.[key] !== false
 }
 
 function signalDropped(tenantId: string, key: 'logs' | 'apm' | 'metrics' | 'rum' | 'profiles'): number {
@@ -1471,8 +1438,7 @@ async function loadAllTenantRetention() {
 
 const retentionSaveError = ref<string | null>(null)
 
-// Per-tenant signals and retention are one request each, so load them only
-// once the Tenants section is shown, a few at a time.
+// Load retention and any missing signal details only when Tenants is shown.
 const TENANT_DETAIL_CONCURRENCY = 4
 let tenantDetailsLoaded = false
 watch([activeTab, tenants], () => {
@@ -1725,24 +1691,6 @@ const editUserGroupsUsername = computed(() => {
 const userGroupMap = ref<Record<string, string[]>>({})
 const userGroupsError = ref('')
 
-async function loadAllUserGroups() {
-  userGroupsError.value = ''
-  const pending = [...users.value]
-  // Bound concurrency so the directory does not issue one request per user at once.
-  await Promise.all(Array.from({ length: Math.min(6, pending.length) }, async () => {
-    while (pending.length) {
-      const u = pending.shift()!
-      try {
-        const res = await api.getUserGroups(u.id)
-        userGroupMap.value[u.id] = res.group_ids
-      } catch {
-        delete userGroupMap.value[u.id]
-        userGroupsError.value = 'Some user groups could not be loaded. Group and role search may be incomplete.'
-      }
-    }
-  }))
-}
-
 function openEditUserGroups(userId: string) {
   editUserGroupsId.value = userId
   editUserGroupIds.value = [...(userGroupMap.value[userId] || [])]
@@ -1773,7 +1721,9 @@ function groupNameById(gid: string): string {
 
 // ── Users state ──
 const users = ref<User[]>([])
-const usersLoading = ref(false)
+const userListLoading = ref(false)
+const membershipsLoading = ref(false)
+const usersLoading = computed(() => userListLoading.value || membershipsLoading.value)
 const userSearch = ref('')
 const userRoleFilter = ref<UserRole | 'all'>('all')
 const userStatusFilter = ref<UserStatus>('all')
@@ -1787,6 +1737,33 @@ const userRangeEnd = computed(() => Math.min(userPage.value * userPageSize.value
 const hasUserFilters = computed(() => !!userSearch.value || userRoleFilter.value !== 'all' || userStatusFilter.value !== 'all')
 watch([userSearch, userRoleFilter, userStatusFilter, userPageSize], () => { userPage.value = 1 }, { flush: 'sync' })
 watch(userPageCount, count => { userPage.value = Math.min(userPage.value, count) }, { flush: 'sync' })
+
+// Search includes group names and roles, so only filtered searches need the
+// whole directory. Ordinary pagination reuses memberships from earlier pages.
+const needsAllGroups = computed(() => !!userSearch.value.trim() || userRoleFilter.value !== 'all')
+let membershipGeneration = 0
+async function loadUserGroups() {
+  const generation = ++membershipGeneration
+  const rows = needsAllGroups.value ? users.value : pagedUsers.value
+  const pending = activeTab.value === 'users' ? rows.filter(u => !userGroupMap.value[u.id]) : []
+  userGroupsError.value = ''
+  membershipsLoading.value = pending.length > 0
+  if (!pending.length) return
+
+  const results = await settleWithLimit(pending, 6, async u => {
+    if (generation !== membershipGeneration) return
+    const { group_ids } = await api.getUserGroups(u.id)
+    if (generation === membershipGeneration) userGroupMap.value[u.id] = group_ids
+  })
+  if (generation !== membershipGeneration) return
+  if (results.some(result => result.status === 'rejected')) {
+    userGroupsError.value = 'Some user groups could not be loaded. Group and role search may be incomplete.'
+  }
+  membershipsLoading.value = false
+}
+watch([activeTab, users, userPage, userPageSize, userStatusFilter, needsAllGroups], loadUserGroups)
+onBeforeUnmount(() => { membershipGeneration++ })
+
 function clearUserFilters() {
   userSearch.value = ''
   userRoleFilter.value = 'all'
@@ -1846,13 +1823,13 @@ const canSubmitPasswordChange = computed(() =>
 )
 
 async function loadUsers() {
-  usersLoading.value = true
+  userListLoading.value = true
   try {
     const res = await api.listUsers()
+    userGroupMap.value = {}
     users.value = res.users
-    await loadAllUserGroups()
   } catch { /* error surfaced via api.error */ }
-  finally { usersLoading.value = false }
+  finally { userListLoading.value = false }
 }
 
 const authSessions = ref<AuthSession[]>([])
@@ -2718,46 +2695,47 @@ function firewallMatchSummary(rule: MetricFirewallRule): string {
   return parts.length ? parts.join(', ') : '(all series)'
 }
 
-onMounted(async () => {
-  // Hydrate tab (and integration sub-path) from URL hash if present.
-  if (window.location.hash.startsWith('#stats')) {
-    await router.replace({ name: 'usage' })
-    return
-  }
-  const parsed = parseHash()
-  if (parsed.tab) {
-    activeTab.value = parsed.tab
-    if (parsed.tab === 'integrations') {
-      integrationsExpanded.value = true
-      const integration = integrationsMeta.find(item => item.key === parsed.sub) ?? integrationsMeta[0]
-      if (integration) {
-        activeIntegration.value = integration.key
-        if (parsed.sub !== integration.key) {
-          await router.replace({ name: 'settings', hash: `#integrations/${integration.key}` })
-        }
-      }
-    }
-    if (parsed.tab === 'agent') activeAgentSubtab.value = validAgentSubtab(parsed.sub)
-  }
+// All navigation paths (including deep links and Back) update activeTab.
+// Keep panels mounted after their first visit so drafts and selections survive.
+const visitedTabs = ref(new Set<SettingsTabId>())
+watch([activeTab, activeIntegration], ([tab, integration]) => {
+  if (tab === 'integrations' && integration !== 'cloudwatch') return
+  if (tab === 'config' && !runtimeConfig.value) loadRuntimeConfig()
+  if (tab === 'performance' && isAdmin.value && !queryLimits.value) loadQueryLimits()
+  if (tab === 'alerting' && !alertChannelsLoaded.value) loadAlertChannels()
+  if (tab === 'firewall' && !firewallLoaded.value) loadFirewallRules()
+  if (tab === 'agent' && !agentBudgetLoaded.value) loadAgentBudget()
 
+  const visited = visitedTabs.value
+  if (visited.has(tab)) return
+  if (tab === 'keys') loadKeys()
+  if (tab === 'links') {
+    loadServiceLinks()
+    loadServiceSuggestions()
+  }
+  if (tab === 'agent') loadCustomSkills()
+  if (tab === 'retention' && !globalRetention.value) loadGlobalRetention()
+  const tenantTabs = ['tenants', 'groups', 'agent', 'integrations']
+  if (tenantTabs.includes(tab) && !tenantTabs.some(id => visited.has(id))) loadTenants()
+  const groupTabs = ['users', 'auth', 'groups']
+  if (groupTabs.includes(tab) && !groupTabs.some(id => visited.has(id))) loadGroups()
+  if (tab === 'integrations' && isAdmin.value) loadCloudwatchSetting()
+  if ((tab === 'auth' || tab === 'users') && !visited.has('auth') && !visited.has('users')) {
+    loadSsoConfig()
+    loadUsers()
+  }
+  if (tab === 'users' && isAdmin.value) {
+    loadSessionTimeout()
+    loadPasswordPolicy()
+  }
+  visited.add(tab)
+})
+
+onMounted(() => {
+  onHashChange()
   window.addEventListener('hashchange', onHashChange)
-
-  await Promise.all([loadKeys(), loadServiceLinks(), loadServiceSuggestions(), loadCustomSkills(), loadTenants(), loadGroups(), loadUsers(), loadSsoConfig(), loadAlertChannels()])
-  await Promise.all([loadExportMaxRows(), loadGlobalRetention()])
-  if (isAdmin.value) loadDeployMarkersSetting()
-  if (isAdmin.value) loadRumSetting()
-  if (isAdmin.value) loadCloudwatchSetting()
-  // Session inventory access depends on the authenticated role, never the URL hash.
-  // Load once for admins; the Users tab's Refresh action reloads it on demand.
+  // Inventory access depends on the authenticated role, never the URL hash.
   if (isAdmin.value) loadAuthSessions()
-  if (isAdmin.value) loadSessionTimeout()
-  if (isAdmin.value) loadPasswordPolicy()
-  if (isAdmin.value && activeTab.value === 'performance') loadQueryLimits()
-  loadFeatures()
-  if (activeTab.value === 'config') loadRuntimeConfig()
-  // Deep-link directly onto #agent (or #firewall) skips switchTab — load here.
-  if (activeTab.value === 'agent') loadAgentBudget()
-  if (activeTab.value === 'firewall' && !firewallLoaded.value) loadFirewallRules()
 })
 
 onBeforeUnmount(() => {
@@ -5043,16 +5021,16 @@ function formatDate(ts: string): string {
                   v-for="sig in SIGNAL_DEFS"
                   :key="sig.key"
                   class="signal-toggle"
-                  :title="`${sig.label} ingest ${signalEnabled(t.id, sig.key) ? 'enabled' : 'disabled — accepted but dropped'}`"
+                  :title="`${sig.label} ingest ${signalEnabled(t, sig.key) ? 'enabled' : 'disabled — accepted but dropped'}`"
                 >
                   <input
                     type="checkbox"
-                    :checked="signalEnabled(t.id, sig.key)"
-                    @change="toggleTenantSignal(t.id, sig.key, !signalEnabled(t.id, sig.key))"
+                    :checked="signalEnabled(t, sig.key)"
+                    @change="toggleTenantSignal(t.id, sig.key, !signalEnabled(t, sig.key))"
                   />
                   <span>{{ sig.label }}</span>
                   <span
-                    v-if="!signalEnabled(t.id, sig.key) && signalDropped(t.id, sig.key) > 0"
+                    v-if="!signalEnabled(t, sig.key) && signalDropped(t.id, sig.key) > 0"
                     class="signal-dropped"
                   >{{ formatDropped(signalDropped(t.id, sig.key)) }} dropped (24h)</span>
                 </label>
@@ -5415,7 +5393,7 @@ function formatDate(ts: string): string {
             class="action-btn"
             aria-label="Retry user group loading"
             :disabled="usersLoading"
-            @click="loadAllUserGroups"
+            @click="loadUserGroups"
           >
             Retry
           </button>
@@ -5453,7 +5431,7 @@ function formatDate(ts: string): string {
               </td>
               <td>
                 <div class="user-directory-actions">
-                  <button v-if="isAdmin" class="action-btn" @click="openEditUserGroups(u.id)">Groups</button>
+                  <button v-if="isAdmin" class="action-btn" :disabled="!userGroupMap[u.id]" @click="openEditUserGroups(u.id)">Groups</button>
                   <button class="action-btn" @click="openChangePassword(u.id)">Password</button>
                   <button v-if="u.username !== 'admin' && isAdmin" class="action-btn action-btn-danger" @click="askDelete('user', u.id, u.username)">Delete</button>
                 </div>
@@ -5679,8 +5657,10 @@ function formatDate(ts: string): string {
             </div>
           </div>
         </div>
-        <AlertRoutingRules :channels="alertChannels" />
-        <MaintenanceWindows />
+        <template v-if="visitedTabs.has('alerting')">
+          <AlertRoutingRules :channels="alertChannels" />
+          <MaintenanceWindows />
+        </template>
       </div>
     </div>
 

@@ -21,7 +21,7 @@ import { parseUtcTimestamp } from '../lib/utcTimestamp'
 const route = useRoute()
 const router = useRouter()
 const api = useApi()
-const { features, loadFeatures } = useFeatures()
+const { features } = useFeatures()
 const { activeTenant } = useTenant()
 const chartHover = provideChartHover()
 
@@ -197,7 +197,9 @@ const activeTab = ref<MainTab>(tabFromRoute())
 // extracted from span events, but use a deeper independent feed so the log
 // console can show substantially more lines without making Spans heavier.
 function loadTabData(t: MainTab) {
-  if (t === 'endpoints') loadActiveServiceTab()
+  if (serviceStatus.value !== 'found') return
+  if (t === 'overview') loadOverview()
+  else if (t === 'endpoints') loadActiveServiceTab()
   else if (t === 'spans') { if (!tracesSeen.value) loadTraces() }
   else if (t === 'logs') { if (!logsSeen.value) loadLogTraces() }
   else if (t === 'funnels') { if (!funnelsSeen.value) { funnelsSeen.value = true; loadSvcFunnels() } }
@@ -233,7 +235,7 @@ function setupLazyObservers() {
   if (observersReady) return
   observersReady = true
   observeOnce(tabsCardRef.value, loadActiveServiceTab)
-  observeOnce(funnelsRef.value, () => { funnelsSeen.value = true; loadSvcFunnels() })
+  observeOnce(funnelsRef.value, () => loadTabData('funnels'))
 }
 
 // Load the data backing the active Endpoints/Top-Errors sub-tab, skipping the
@@ -248,8 +250,7 @@ function setServiceTab(t: 'endpoints' | 'errors') {
   loadActiveServiceTab()
 }
 
-// Critical fetch: service graph + current timeseries. Drives the stat cards,
-// health verdict, and primary chart lines — everything above the fold.
+// Every tab shows service health. The graph and comparison panels belong to Overview.
 async function loadData() {
   const generation = ++loadGeneration
   loading.value = true
@@ -264,44 +265,52 @@ async function loadData() {
   chartHover.set(null)
   const filters = svcFilters()
 
-  const [graphRes, tsRes] = await Promise.allSettled([
-    api.serviceGraph(minutes.value),
-    api.queryTimeseries({
-      time_range: { from, to },
-      filters,
-      interval: detailInterval(),
-    }),
-  ])
-  if (generation !== loadGeneration) return
-  if (graphRes.status === 'fulfilled') {
-    graphNodes.value = graphRes.value.nodes
-    graphEdges.value = graphRes.value.edges
-  } else {
-    graphNodes.value = []
-    graphEdges.value = []
-    graphError.value = 'The service map could not be loaded. Other service data is still available.'
-  }
-  if (tsRes.status === 'fulfilled') {
-    timeseries.value = tsRes.value.buckets as TimeseriesBucket[]
-  } else {
-    timeseries.value = []
-    timeseriesError.value = 'Request and latency data could not be loaded. Try again.'
-  }
-  loading.value = false
-
-  // Secondary chart data + deploys: off the critical path so first paint isn't
-  // blocked. Charts are above the fold, so these fire immediately (not on scroll)
-  // to avoid a flash of empty overlay/histogram.
-  loadSecondaryCharts(from, generation)
-  loadDeploys(from, to)
-  loadBriefingSignals()
-
   // A window change refetches sections the user has already scrolled to.
   if (endpointsSeen.value) loadEndpoints()
   if (errorsSeen.value) loadErrors()
   if (tracesSeen.value && !tracesLoading.value) loadTraces()
   if (logsSeen.value) loadLogTraces()
   if (funnelsSeen.value) loadSvcFunnels()
+
+  const current = api.queryTimeseries({
+    time_range: { from, to },
+    filters,
+    interval: detailInterval(),
+  })
+  if (activeTab.value === 'overview') loadOverview(current)
+  try {
+    const result = await current
+    if (generation !== loadGeneration) return
+    timeseries.value = result.buckets as TimeseriesBucket[]
+  } catch {
+    if (generation !== loadGeneration) return
+    timeseries.value = []
+    timeseriesError.value = 'Request and latency data could not be loaded. Try again.'
+  }
+  loading.value = false
+}
+
+// Tab navigation reuses the current window. Refresh and time changes create a new one.
+let overviewGeneration = 0
+async function loadOverview(primary?: Promise<unknown>) {
+  if (!overviewWindow.value || overviewGeneration === loadGeneration) return
+  const generation = loadGeneration
+  overviewGeneration = generation
+  const { from, to } = overviewWindow.value
+  // Give the primary chart and graph priority over the seven secondary reads.
+  const [graph] = await Promise.allSettled([api.serviceGraph(minutes.value), primary])
+  if (generation !== loadGeneration) return
+  if (graph.status === 'fulfilled') {
+    graphNodes.value = graph.value.nodes
+    graphEdges.value = graph.value.edges
+  } else {
+    graphNodes.value = []
+    graphEdges.value = []
+    graphError.value = 'The service map could not be loaded. Other service data is still available.'
+  }
+  loadSecondaryCharts(from, generation)
+  loadDeploys(from, to, generation)
+  loadBriefingSignals(generation)
 }
 
 // Previous-period overlay + latency histogram. Not needed for first paint.
@@ -455,31 +464,32 @@ function setErrorsMode(m: 'endpoint' | 'message') {
 }
 
 // Deploy markers — non-blocking: a failure here must not break the page.
-async function loadDeploys(from: string, to: string) {
+async function loadDeploys(from: string, to: string, generation: number) {
   try {
     const res = await api.listDeploys({ service_name: serviceName.value, from, to })
-    deploys.value = res.deploys ?? []
+    if (generation === loadGeneration) deploys.value = res.deploys ?? []
   } catch {
-    deploys.value = []
+    if (generation === loadGeneration) deploys.value = []
   }
 }
 
 // The briefing is useful above the fold, but its supporting endpoint/error
 // queries must not delay the primary RED metrics. Load them in parallel after
 // the critical timeseries request has settled.
-async function loadBriefingSignals() {
+async function loadBriefingSignals(generation: number) {
   briefingSignalsLoading.value = true
   const [ep, err] = await Promise.allSettled([
     api.serviceEndpoints(serviceName.value, minutes.value, 'server'),
     api.serviceErrors(serviceName.value, minutes.value, 'endpoint'),
   ])
+  if (generation !== loadGeneration) return
   briefingEndpoints.value = ep.status === 'fulfilled' ? ep.value.endpoints : []
   briefingErrors.value = err.status === 'fulfilled' ? err.value.groups : []
   briefingSignalsLoading.value = false
 }
 
 async function initializeService() {
-  loadGeneration++
+  const lookup = ++loadGeneration
   serviceStatus.value = 'checking'
   loading.value = true
   try {
@@ -489,16 +499,20 @@ async function initializeService() {
     // Pass the name as the prefix: suggestions are capped at 20 sorted names,
     // so an unfiltered list misses every service past the first 20.
     const names = await api.suggestValues('service_name', serviceName.value)
+    if (lookup !== loadGeneration) return
     serviceStatus.value = names.includes(serviceName.value) ? 'found' : 'missing'
   } catch {
+    if (lookup !== loadGeneration) return
     // Keep the older catalog endpoint as a compatibility fallback for tenants
     // where suggestions are unavailable.
     try {
       const { services } = await api.getServices()
+      if (lookup !== loadGeneration) return
       serviceStatus.value = services.some((service) => service.service_name === serviceName.value)
         ? 'found'
         : 'missing'
     } catch {
+      if (lookup !== loadGeneration) return
       serviceStatus.value = 'error'
     }
   }
@@ -508,12 +522,12 @@ async function initializeService() {
     return
   }
 
-  await loadData()
-  await nextTick(setupLazyObservers)
-  // Deep link (?tab=spans|logs|endpoints|funnels): load that tab's data now.
+  const header = loadData()
+  const generation = loadGeneration
   if (activeTab.value !== 'overview') loadTabData(activeTab.value)
   loadAttachments()
-  if (features.value.deploy_markers === undefined) loadFeatures()
+  await header
+  if (generation === loadGeneration) await nextTick(setupLazyObservers)
 }
 
 onMounted(initializeService)
@@ -1298,7 +1312,7 @@ function sfTotalLoss(steps: FunnelResult['steps']): number {
       </router-link>
     </nav>
 
-    <div v-if="loading && timeseries.length === 0" class="empty-state card">
+    <div v-if="activeTab === 'overview' && loading && timeseries.length === 0" class="empty-state card">
       <div class="empty-state-icon">&#9676;</div>
       <div>Loading service data...</div>
     </div>

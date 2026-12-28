@@ -28,6 +28,23 @@ async function stub(page: Page) {
   return { requests, aborted, release: () => release() }
 }
 
+test('metric cards defer label hints until the query editor opens', async ({ page }) => {
+  await stub(page)
+  let labels = 0
+  await page.route('**/prom/api/v1/labels', route => {
+    labels++
+    return route.fulfill({ json: { status: 'success', data: ['service_name'] } })
+  })
+  await page.route('**/prom/api/v1/label/__name__/values', route =>
+    route.fulfill({ json: { status: 'success', data: ['cpu'] } }))
+  await page.goto('/metrics-browser?mode=explore')
+  await expect(page.locator('[data-metric="cpu"]')).toBeVisible()
+  expect(labels).toBe(0)
+  await page.getByRole('button', { name: 'Query', exact: true }).click()
+  await expect(page.locator('.label-hints')).toContainText('service_name')
+  expect(labels).toBe(1)
+})
+
 async function startOldQuery(page: Page, state: Awaited<ReturnType<typeof stub>>) {
   await page.goto('/metrics-browser')
   const editor = page.getByRole('combobox', { name: 'Query expression' })

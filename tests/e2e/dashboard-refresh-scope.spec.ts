@@ -30,6 +30,22 @@ async function stub(page: Page) {
   return { requests, holdNext: () => { hold = true }, release: () => release() }
 }
 
+test('dashboard variables sharing a field reuse one suggestion request', async ({ page }) => {
+  await stub(page)
+  let suggestions = 0
+  await page.route('**/api/v1/dashboards/scope', route => route.fulfill({ json: {
+    id: 'scope', name: 'Shared field', visibility: 'tenant', widgets: [],
+    variables: ['primary', 'secondary'].map(name => ({ name, type: 'query', field: 'service_name' })),
+  } }))
+  await page.route('**/api/v1/suggest/service_name', route => {
+    suggestions++
+    return route.fulfill({ json: ['payments', 'checkout'] })
+  })
+  await page.goto('/dashboards/scope')
+  await expect(page.locator('select.dash-var-select option')).toHaveCount(4)
+  expect(suggestions).toBe(1)
+})
+
 test('a variable change supersedes pending initial data and rejects a late old result', async ({ page }) => {
   const state = await stub(page)
   state.holdNext()
