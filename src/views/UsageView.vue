@@ -17,17 +17,17 @@ const api = useApi()
 const route = useRoute()
 const router = useRouter()
 const { isAdmin } = useAuth()
-const { activeTenantName, tenants, loadTenants } = useTenant()
+const { activeTenantName, tenants, loaded: tenantsLoaded, loadTenants } = useTenant()
 
 const usage = ref<UsageResponse | null>(null)
 const loadingUsage = ref(false)
 const loadError = ref('')
 const metering = ref<UsageMeteringSummary | null>(null)
-const overviewMetering = ref<UsageMeteringSummary | null>(null)
 const meteringBreakdown = ref<UsageMeteringBreakdown | null>(null)
 const tenantMeteringBreakdown = ref<UsageMeteringTenantBreakdown | null>(null)
 const tenantRanking = ref<UsageMeteringTenantsResponse | null>(null)
 const stats = ref<StatsResponse | null>(null)
+const statsFailed = ref(false)
 const ingestBuffer = ref<{ backend: string; pending_bytes: number; pending_count: number; max_bytes: number; used_pct: number; oldest_age_secs: number; committed_total: number } | null>(null)
 const showStorage = ref(false)
 const showPartitions = ref(false)
@@ -75,11 +75,13 @@ const labelBreakdown = ref<LabelBreakdownResponse | null>(null)
 const loadingBreakdown = ref(false)
 
 onMounted(async () => {
-  if (isAdmin.value) await loadTenants()
+  if (isAdmin.value && !tenantsLoaded.value) await loadTenants()
   selectedUsageTenant.value = isAdmin.value ? allTenantsValue : activeTenantName.value
   loadUsage()
-  loadStats()
-  if (isAdmin.value) loadIngestBuffer()
+  if (activeUsageSection.value === 'overview') {
+    loadStats()
+    if (isAdmin.value) loadIngestBuffer()
+  }
 })
 
 function selectedUsageScope() {
@@ -103,66 +105,53 @@ async function loadUsage() {
 
   // The original signal-usage view must remain useful when a newer optional
   // metering endpoint is unavailable during a rolling backend deployment.
-  const interval = daysBack.value > 31 ? 'day' : 'hour'
-  const [signalResult, ingestResult, breakdownResult, tenantBreakdownResult] = await Promise.allSettled([
+  const interval = ingestInterval.value
+  const overview = activeUsageSection.value === 'overview'
+  const ingest = activeUsageSection.value === 'ingest'
+  const global = requestedTenant === allTenantsValue
+  const [signalResult, ingestResult, breakdownResult, tenantBreakdownResult, rankingResult] = await Promise.allSettled([
     api.getUsage({ days: daysBack.value, limit: 200, ...usageScope }),
     api.getUsageMeteringSummary({ ...range, ...usageScope }),
-    api.getUsageMeteringBreakdown({ ...range, ...usageScope, interval }),
-    requestedTenant === allTenantsValue
-      ? api.getUsageMeteringTenantBreakdown({ ...range, interval })
-      : Promise.resolve(null),
+    ingest || (overview && !global)
+      ? api.getUsageMeteringBreakdown({ ...range, ...usageScope, interval }) : null,
+    overview && global ? api.getUsageMeteringTenantBreakdown({ ...range, interval }) : null,
+    ingest && isAdmin.value && global ? api.getUsageMeteringTenants({ ...range, limit: 25 }) : null,
   ])
 
   if (requestId !== usageRequestId) return
 
   if (signalResult.status === 'fulfilled') {
     usage.value = signalResult.value
-  } else if (!usage.value) {
+  } else {
     usage.value = emptyUsageResponse()
     loadError.value = signalResult.reason?.message || 'Unable to load signal usage.'
   }
   metering.value = ingestResult.status === 'fulfilled' ? ingestResult.value : null
-  if (ingestResult.status === 'fulfilled' && requestedTenant === activeTenantName.value) {
-    overviewMetering.value = ingestResult.value
-  }
   meteringBreakdown.value = breakdownResult.status === 'fulfilled' ? breakdownResult.value : null
-  tenantMeteringBreakdown.value = tenantBreakdownResult.status === 'fulfilled'
-    ? tenantBreakdownResult.value
-    : null
-
-  if (isAdmin.value && requestedTenant === allTenantsValue) {
-    try {
-      const result = await api.getUsageMeteringTenants({ ...range, limit: 25 })
-      if (requestId === usageRequestId) tenantRanking.value = result
-    } catch {
-      if (requestId === usageRequestId) tenantRanking.value = null
-    }
-  } else if (requestId === usageRequestId) {
-    tenantRanking.value = null
-  }
-  if (requestId === usageRequestId) loadingUsage.value = false
+  tenantMeteringBreakdown.value = tenantBreakdownResult.status === 'fulfilled' ? tenantBreakdownResult.value : null
+  tenantRanking.value = rankingResult.status === 'fulfilled' ? rankingResult.value : null
+  loadingUsage.value = false
 }
 
-function selectUsageTenant() {
+function reloadUsage() {
   expandedMetric.value = null
   labelBreakdown.value = null
   loadUsage()
 }
 
 function selectDays(d: number) {
+  if (daysBack.value === d) return
   daysBack.value = d
-  loadUsage()
-  loadStats()
-  if (isAdmin.value) loadIngestBuffer()
+  reloadUsage()
 }
 
 async function loadStats() {
-  const to = new Date()
-  const from = new Date(to.getTime() - daysBack.value * 86400000)
+  // Use the API's one-hour snapshot. Usage lookbacks can exceed the interactive query limit.
+  statsFailed.value = false
   try {
-    stats.value = await api.getStats({ time_range: { from: from.toISOString(), to: to.toISOString() } })
+    stats.value = await api.getStats({})
   } catch {
-    stats.value = null
+    statsFailed.value = true
   }
 }
 
@@ -315,7 +304,8 @@ const ingestChartSeries = computed<TimeSeriesPanelSeries[]>(() => ingestSignals.
     points,
   }] : []
 }))
-const ingestBucketSeconds = computed(() => meteringBreakdown.value?.interval === 'day' ? 86_400 : 3_600)
+const ingestInterval = computed(() => daysBack.value > 31 ? 'day' : 'hour')
+const ingestBucketSeconds = computed(() => ingestInterval.value === 'day' ? 86_400 : 3_600)
 const tenantSeriesColors = ['#2f6fec', '#e2884d', '#4caf7c', '#9c6ade', '#d4605a', '#47a3a3', '#c45ea0', '#7c8ea0']
 const overviewIngestSeries = computed<TimeSeriesPanelSeries[]>(() => {
   if (!isGlobalUsageScope.value) {
@@ -476,7 +466,7 @@ function treemapPct(label: LabelCardinality): number {
         <div class="usage-header-filters">
           <label v-if="isAdmin" class="usage-tenant-filter">
             <span class="usage-control-label">Tenant</span>
-            <select v-model="selectedUsageTenant" aria-label="Ingest tenant" @change="selectUsageTenant">
+            <select v-model="selectedUsageTenant" aria-label="Ingest tenant" @change="reloadUsage">
               <option :value="allTenantsValue">All tenants</option>
               <option v-for="tenantName in usageTenantOptions" :key="tenantName" :value="tenantName">
                 {{ tenantName }}
@@ -518,12 +508,16 @@ function treemapPct(label: LabelCardinality): number {
 
     <!-- The former Settings → Stats overview now lives here, above the
          query-usage detail so operators get system context before drilling in. -->
+    <div v-if="statsFailed" class="usage-load-error" role="alert">
+      <span>Could not load the collection snapshot.</span>
+      <button type="button" @click="loadStats">Retry</button>
+    </div>
     <section v-if="stats && activeUsageSection === 'overview'" class="stats-snapshot">
       <div class="section-heading-row">
         <div>
           <div class="section-kicker">System footprint · {{ activeTenantName || 'active tenant' }}</div>
           <h2>Collection and storage</h2>
-          <p>How much Rush is receiving, retaining, and processing in the selected window.</p>
+          <p>Collection totals and rates cover the last hour. Storage shows the current footprint.</p>
         </div>
         <span class="scope-chip"><span class="scope-dot"></span> tenant scoped</span>
       </div>
@@ -533,19 +527,19 @@ function treemapPct(label: LabelCardinality): number {
           <div class="snapshot-label"><span class="snapshot-dot snapshot-dot-metrics"></span>Metrics</div>
           <strong>{{ formatCount(stats.metrics.total_datapoints) }}</strong>
           <span>{{ formatRate(stats.metrics.datapoints_per_sec) }} · {{ formatCount(stats.metrics.unique_series) }} series</span>
-          <small v-if="overviewMetering?.signals.metrics">{{ formatBytes(overviewMetering.signals.metrics.bytes_count) }} ingested</small>
+          <small v-if="stats.usage?.metrics">{{ formatBytes(stats.usage.metrics.bytes_count) }} ingested today</small>
         </article>
         <article class="stats-snapshot-card">
           <div class="snapshot-label"><span class="snapshot-dot snapshot-dot-traces"></span>Spans</div>
           <strong>{{ formatCount(stats.spans.total_events) }}</strong>
           <span>{{ formatRate(stats.spans.events_per_sec) }} · {{ formatCount(stats.spans.events_today) }} today</span>
-          <small v-if="overviewMetering?.signals.traces">{{ formatBytes(overviewMetering.signals.traces.bytes_count) }} ingested</small>
+          <small v-if="stats.usage?.traces">{{ formatBytes(stats.usage.traces.bytes_count) }} ingested today</small>
         </article>
         <article class="stats-snapshot-card">
           <div class="snapshot-label"><span class="snapshot-dot snapshot-dot-logs"></span>Logs</div>
           <strong>{{ formatCount(stats.logs.total_events) }}</strong>
           <span>{{ formatRate(stats.logs.events_per_sec) }} · {{ formatCount(stats.logs.events_today) }} today</span>
-          <small v-if="overviewMetering?.signals.logs">{{ formatBytes(overviewMetering.signals.logs.bytes_count) }} ingested</small>
+          <small v-if="stats.usage?.logs">{{ formatBytes(stats.usage.logs.bytes_count) }} ingested today</small>
         </article>
         <article class="stats-snapshot-card stats-snapshot-card--storage">
           <div class="snapshot-label"><span class="snapshot-dot snapshot-dot-storage"></span>Storage</div>

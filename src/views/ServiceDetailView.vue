@@ -422,18 +422,35 @@ async function loadLogTraces(append = false) {
   }
 }
 
-// Endpoint/operation RED breakdown. Lazy: only once scrolled near.
+// The briefing and default table modes share the same reads, including in-flight
+// ones. A refresh starts a new generation, and a failed read can be retried.
+function oncePerWindow<T>(read: () => Promise<T>) {
+  let generation = -1
+  let result: Promise<T> | undefined
+  return () => {
+    if (generation !== loadGeneration || !result) {
+      generation = loadGeneration
+      const request = read()
+      result = request
+      request.catch(() => { if (result === request) result = undefined })
+    }
+    return result
+  }
+}
+
+const serverEndpoints = oncePerWindow(() => api.serviceEndpoints(serviceName.value, minutes.value, 'server'))
+const endpointErrors = oncePerWindow(() => api.serviceErrors(serviceName.value, minutes.value, 'endpoint'))
+
 async function loadEndpoints() {
   endpointsSeen.value = true
   endpointsLoading.value = true
-  try {
-    const res = await api.serviceEndpoints(serviceName.value, minutes.value, endpointsMode.value)
-    endpoints.value = res.endpoints
-  } catch {
-    endpoints.value = []
-  } finally {
-    endpointsLoading.value = false
-  }
+  const generation = loadGeneration
+  const mode = endpointsMode.value
+  const res = await (mode === 'server' ? serverEndpoints() : api.serviceEndpoints(serviceName.value, minutes.value, mode))
+    .catch(() => null)
+  if (generation !== loadGeneration || mode !== endpointsMode.value) return
+  endpoints.value = res?.endpoints ?? []
+  endpointsLoading.value = false
 }
 
 // Toggle Endpoints ↔ Operations; refetch immediately (the section is in view).
@@ -447,14 +464,13 @@ function setEndpointsMode(m: 'server' | 'operation') {
 async function loadErrors() {
   errorsSeen.value = true
   errorsLoading.value = true
-  try {
-    const res = await api.serviceErrors(serviceName.value, minutes.value, errorsMode.value)
-    errorGroups.value = res.groups
-  } catch {
-    errorGroups.value = []
-  } finally {
-    errorsLoading.value = false
-  }
+  const generation = loadGeneration
+  const mode = errorsMode.value
+  const res = await (mode === 'endpoint' ? endpointErrors() : api.serviceErrors(serviceName.value, minutes.value, mode))
+    .catch(() => null)
+  if (generation !== loadGeneration || mode !== errorsMode.value) return
+  errorGroups.value = res?.groups ?? []
+  errorsLoading.value = false
 }
 
 function setErrorsMode(m: 'endpoint' | 'message') {
@@ -479,8 +495,8 @@ async function loadDeploys(from: string, to: string, generation: number) {
 async function loadBriefingSignals(generation: number) {
   briefingSignalsLoading.value = true
   const [ep, err] = await Promise.allSettled([
-    api.serviceEndpoints(serviceName.value, minutes.value, 'server'),
-    api.serviceErrors(serviceName.value, minutes.value, 'endpoint'),
+    serverEndpoints(),
+    endpointErrors(),
   ])
   if (generation !== loadGeneration) return
   briefingEndpoints.value = ep.status === 'fulfilled' ? ep.value.endpoints : []

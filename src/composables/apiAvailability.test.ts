@@ -44,6 +44,20 @@ describe('API availability', () => {
     }))
   })
 
+  it('slows healthy probes when idle, batches successes and checks again on interaction', async () => {
+    monitor.start()
+    await vi.advanceTimersByTimeAsync(119_000)
+    expect(fetchMock).toHaveBeenCalledTimes(5) // 0, 15, 30, 45 and 60 seconds
+    expect(sink).not.toHaveBeenCalled()
+    monitor.noteActivity()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetchMock).toHaveBeenCalledTimes(6)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(fetchMock).toHaveBeenCalledTimes(7)
+    flushOperationalMetrics()
+    expect(sink).toHaveBeenCalledWith('frontend_api_probe', expect.objectContaining({ count: 7 }))
+  })
+
   it('requires two failed probes, retries automatically, and clears on recovery', async () => {
     fetchMock.mockImplementation(async () => new Response('', { status: 502 }))
     monitor.start()

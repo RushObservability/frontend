@@ -40,7 +40,8 @@ export function createOperationalTelemetry() {
       summary.values.duration_ms_max = Math.max(summary.values.duration_ms_max || 0, safeNumber(durationMs))
       for (const bucket of BUCKETS_MS) if (durationMs <= bucket) add(`duration_ms_le_${bucket}`, 1)
     }
-    schedule()
+    // Batch healthy probes with other telemetry or the page-hide flush.
+    if (name !== 'frontend_api_probe' || labels.outcome !== 'reachable') schedule()
   }
   function flush() {
     if (timer) clearTimeout(timer)

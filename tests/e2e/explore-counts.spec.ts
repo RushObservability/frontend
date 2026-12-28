@@ -314,3 +314,15 @@ test('Shift+drag on the logs volume shows BubbleUp results in Logs mode', async 
   await expect(rail).toContainText('ERROR')
   expect(requests[0]).toMatchObject({ signal: 'logs', exclude_selection_from_baseline: true })
 })
+
+for (const mode of ['logs', 'traces']) {
+  test('live refresh combines ' + mode + ' rows and summaries in a single Explore read', async ({ page }) => {
+    const state = await stubExplore(page)
+    await page.goto('/?mode=' + mode)
+    await expect.poll(() => state.searches.length).toBe(2)
+    await page.locator('button').filter({ hasText: /^\s*Live\s*$/ }).click()
+    await expect.poll(() => state.searches.slice(2)).toEqual([
+      expect.objectContaining({ include_rows: true, include_summary: true }),
+    ])
+  })
+}
