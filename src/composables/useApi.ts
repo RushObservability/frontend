@@ -828,6 +828,10 @@ export function useApi() {
     return await request('/funnels', { method: 'POST', body: JSON.stringify(data) })
   }
 
+  async function updateFunnel(id: string, data: { name: string; steps: FunnelStep[] }): Promise<Funnel> {
+    return await request(`/funnels/${encodePathSegment(id)}`, { method: 'PUT', body: JSON.stringify(data) })
+  }
+
   async function deleteFunnel(id: string): Promise<void> {
     await request(`/funnels/${encodePathSegment(id)}`, { method: 'DELETE' })
   }
@@ -2441,7 +2445,7 @@ export function useApi() {
     listChannels, createChannel, updateChannel, deleteChannel, testChannel, notifyChannel, listNotificationLog,
     listAlertRoutes, createAlertRoute, updateAlertRoute, deleteAlertRoute,
     listMaintenanceWindows, createMaintenanceWindow, deleteMaintenanceWindow,
-    listFunnels, createFunnel, deleteFunnel, runFunnel,
+    listFunnels, createFunnel, updateFunnel, deleteFunnel, runFunnel,
     listSlos, createSlo, getSlo, updateSlo, replaceSloMaintenanceExclusions, deleteSlo, listSloEvents,
     listAnomalyRules, createAnomalyRule, getAnomalyRule, updateAnomalyRule, deleteAnomalyRule, listAllAnomalyEvents, getAnomalyEvent, getEventCorrelations, getEventEvidence, analyzeAnomalyEvent,
     listDeploys, createDeploy, queryProfiles, profileSeries,

@@ -314,6 +314,7 @@
 
 .sf-header-right {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -386,7 +387,7 @@
   cursor: pointer;
   transition: all 0.12s;
 }
-.sf-new-btn:hover, .sf-new-btn.active {
+.sf-new-btn:hover {
   border-color: var(--amber);
   color: var(--amber);
   background: var(--amber-dim);
@@ -448,147 +449,6 @@
   font-size: 12px;
   color: var(--error);
   padding: 4px 0;
-}
-
-/* ── Create form ── */
-.sf-create-form {
-  background: var(--bg-raised);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-md);
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.sf-form-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.sf-label {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  width: 40px;
-  flex-shrink: 0;
-}
-
-.sf-input {
-  padding: 4px 7px;
-  background: var(--bg);
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-sm);
-  color: var(--text-primary);
-  font-size: 12px;
-  box-sizing: border-box;
-}
-.sf-input:focus { outline: none; border-color: var(--amber); }
-.sf-input-wide { flex: 1; }
-
-.sf-steps-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.sf-step-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.sf-step-idx {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--amber-dim);
-  color: var(--amber);
-  font-size: 9px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.sf-range-sep {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.sf-remove-btn {
-  background: none;
-  border: none;
-  color: var(--text-muted);
-  cursor: pointer;
-  font-size: 11px;
-  padding: 2px 4px;
-  border-radius: 3px;
-  transition: color 0.12s;
-}
-.sf-remove-btn:hover { color: var(--error); }
-
-.sf-form-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.sf-add-step-btn {
-  background: none;
-  border: 1px dashed var(--border-default);
-  color: var(--text-secondary);
-  font-size: 11px;
-  padding: 3px 10px;
-  border-radius: var(--r-sm);
-  cursor: pointer;
-  transition: all 0.12s;
-}
-.sf-add-step-btn:hover:not(:disabled) {
-  border-color: var(--amber);
-  color: var(--amber);
-}
-.sf-add-step-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-
-.sf-form-actions-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.sf-form-err {
-  font-size: 11px;
-  color: var(--error);
-}
-
-.sf-btn-cancel, .sf-btn-create {
-  padding: 4px 12px;
-  border-radius: var(--r-sm);
-  font-size: 11px;
-  cursor: pointer;
-  transition: all 0.12s;
-}
-
-.sf-btn-cancel {
-  background: none;
-  border: 1px solid var(--border-default);
-  color: var(--text-secondary);
-}
-.sf-btn-cancel:hover { border-color: var(--border-strong); color: var(--text-primary); }
-
-.sf-btn-create {
-  background: var(--amber-dim);
-  border: 1px solid var(--amber-glow);
-  color: var(--amber);
-  font-weight: 600;
-}
-.sf-btn-create:hover {
-  background: var(--amber-glow);
-  color: var(--amber-hover, #fbbf24);
 }
 
 /* ── Funnel visualization ── */

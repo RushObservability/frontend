@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, shallowRef, onMounted, onUnmounted, computed, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import TraceFunnelEditor from '../components/TraceFunnelEditor.vue'
+import { useAuth } from '../composables/useAuth'
 import { useApi } from '../composables/useApi'
 import { takeCatalogGraph } from '../composables/serviceCatalog'
 import { useFeatures } from '../composables/useFeatures'
@@ -22,6 +24,7 @@ import { parseUtcTimestamp } from '../lib/utcTimestamp'
 const route = useRoute()
 const router = useRouter()
 const api = useApi()
+const { canWrite } = useAuth()
 const { features } = useFeatures()
 const { activeTenant } = useTenant()
 const chartHover = provideChartHover()
@@ -1048,16 +1051,13 @@ const svcFunnelRes   = ref<FunnelResult | null>(null)
 const svcFunnelBusy  = ref(false)
 const svcFunnelRange = ref(60)
 const svcFunnelErr   = ref<string | null>(null)
-const svcFunnelShowCreate = ref(false)
-const svcFunnelNewName    = ref('')
-const svcFunnelSteps      = ref<FunnelStep[]>([])
-const svcFunnelCreateErr  = ref<string | null>(null)
+const editor = ref<InstanceType<typeof TraceFunnelEditor> | null>(null)
 
 const RANGE_OPTS = [
   { l: '1h', v: 60 }, { l: '6h', v: 360 }, { l: '24h', v: 1440 }, { l: '7d', v: 10080 },
 ]
 
-async function loadSvcFunnels() {
+async function loadSvcFunnels(id = svcFunnelSel.value?.id) {
   const generation = loadGeneration
   try {
     const res = await api.listFunnels()
@@ -1069,11 +1069,12 @@ async function loadSvcFunnels() {
     )
     svcFunnels.value = matching.length > 0 ? matching : all
     svcFunnelLoaded.value = true
-    if (svcFunnels.value.length > 0 && !svcFunnelSel.value) {
-      svcFunnelSel.value = svcFunnels.value[0]!
-    }
+    svcFunnelSel.value = svcFunnels.value.find(f => f.id === id) ?? svcFunnels.value[0] ?? null
     if (svcFunnelSel.value) await runSvcFunnel()
-  } catch { /* silent */ }
+    else svcFunnelRes.value = null
+  } catch (e) {
+    if (generation === loadGeneration) svcFunnelErr.value = (e as Error).message || 'Could not load funnels'
+  }
 }
 
 function selectSvcFunnel(f: Funnel) {
@@ -1084,70 +1085,27 @@ function selectSvcFunnel(f: Funnel) {
 }
 
 async function runSvcFunnel() {
-  if (!svcFunnelSel.value) return
+  const selected = svcFunnelSel.value
+  if (!selected || !canWrite.value) return
   svcFunnelBusy.value = true
   svcFunnelErr.value  = null
   svcFunnelRes.value  = null
   try {
     const to   = new Date().toISOString()
     const from = new Date(Date.now() - svcFunnelRange.value * 60_000).toISOString()
-    svcFunnelRes.value = await api.runFunnel(svcFunnelSel.value.id, from, to)
+    const data = await api.runFunnel(selected.id, from, to)
+    if (selected === svcFunnelSel.value) svcFunnelRes.value = data
   } catch (e: unknown) {
-    svcFunnelErr.value = (e as Error)?.message || 'Failed to run funnel'
+    if (selected === svcFunnelSel.value) svcFunnelErr.value = (e as Error)?.message || 'Failed to run funnel'
   } finally {
-    svcFunnelBusy.value = false
-  }
-}
-
-function initSvcFunnelSteps() {
-  svcFunnelNewName.value = `${serviceName.value} funnel`
-  svcFunnelSteps.value = [
-    { label: serviceName.value, service_name: serviceName.value, http_path_prefix: '' },
-    { label: 'Step 2', service_name: '', http_path_prefix: '' },
-  ]
-  svcFunnelCreateErr.value = null
-}
-
-function addSvcFunnelStep() {
-  if (svcFunnelSteps.value.length >= 8) return
-  svcFunnelSteps.value.push({
-    label: `Step ${svcFunnelSteps.value.length + 1}`,
-    service_name: '', http_path_prefix: '',
-  })
-}
-
-function removeSvcFunnelStep(i: number) {
-  if (svcFunnelSteps.value.length <= 2) return
-  svcFunnelSteps.value.splice(i, 1)
-}
-
-async function createSvcFunnel() {
-  svcFunnelCreateErr.value = null
-  if (!svcFunnelNewName.value.trim()) {
-    svcFunnelCreateErr.value = 'Name required'
-    return
-  }
-  try {
-    const steps = svcFunnelSteps.value.map(s => ({
-      label: s.label,
-      ...(s.service_name    ? { service_name: s.service_name }       : {}),
-      ...(s.http_path_prefix ? { http_path_prefix: s.http_path_prefix } : {}),
-    })) as FunnelStep[]
-    const created = await api.createFunnel({ name: svcFunnelNewName.value.trim(), steps })
-    svcFunnelShowCreate.value = false
-    await loadSvcFunnels()
-    // Select the newly created funnel
-    const found = svcFunnels.value.find((f: Funnel) => f.id === (created as { id?: string })?.id)
-    if (found) svcFunnelSel.value = found
-  } catch (e: unknown) {
-    svcFunnelCreateErr.value = (e as Error)?.message || 'Failed to create funnel'
+    if (selected === svcFunnelSel.value) svcFunnelBusy.value = false
   }
 }
 
 function svcFunnelStepMeta(index: number): string {
   const step = svcFunnelSel.value?.steps[index]
   if (!step) return 'Trace match'
-  const status = step.min_status_code || step.max_status_code
+  const status = step.min_status_code != null || step.max_status_code != null
     ? `status ${step.min_status_code ?? 'any'}–${step.max_status_code ?? 'any'}`
     : ''
   return [step.service_name || 'any service', step.http_path_prefix || 'all paths', status]
@@ -1691,7 +1649,7 @@ function sfTotalLoss(steps: FunnelResult['steps']): number {
             <span class="sf-scope">/ {{ serviceName }}</span>
           </div>
           <div class="sf-header-right">
-            <template v-if="svcFunnelSel">
+            <template v-if="svcFunnelSel && canWrite">
               <div class="sf-range-row">
               <button
                 v-for="opt in RANGE_OPTS" :key="opt.v"
@@ -1704,42 +1662,14 @@ function sfTotalLoss(steps: FunnelResult['steps']): number {
                 <span v-if="svcFunnelBusy">Running</span>
                 <span v-else>Run analysis</span>
               </button>
+              <button class="sf-new-btn" @click="editor?.open(svcFunnelSel)">Edit funnel</button>
             </template>
-            <button
-              class="sf-new-btn"
-              :class="{ active: svcFunnelShowCreate }"
-              @click="svcFunnelShowCreate = !svcFunnelShowCreate; if (svcFunnelShowCreate) initSvcFunnelSteps()"
-            >{{ svcFunnelShowCreate ? 'Close' : 'New funnel' }}</button>
+            <button v-if="canWrite" class="sf-new-btn" @click="editor?.open()">New funnel</button>
           </div>
         </div>
 
-        <!-- Create form -->
-        <div v-if="svcFunnelShowCreate" class="sf-create-form">
-          <div class="sf-form-row">
-            <label class="sf-label">Name</label>
-            <input class="sf-input sf-input-wide" v-model="svcFunnelNewName" placeholder="e.g. Checkout flow" />
-          </div>
-          <div class="sf-steps-list">
-            <div v-for="(step, i) in svcFunnelSteps" :key="i" class="sf-step-row">
-              <span class="sf-step-idx">{{ i + 1 }}</span>
-              <input class="sf-input" v-model="step.label" placeholder="Label" style="width:100px" />
-              <input class="sf-input" v-model="step.service_name" placeholder="service" style="width:120px" />
-              <input class="sf-input mono" v-model="step.http_path_prefix" placeholder="/path/prefix" style="width:130px" />
-              <input class="sf-input" type="number" v-model.number="step.min_status_code" placeholder="min" style="width:54px" />
-              <span class="sf-range-sep">–</span>
-              <input class="sf-input" type="number" v-model.number="step.max_status_code" placeholder="max" style="width:54px" />
-              <button v-if="svcFunnelSteps.length > 2" class="sf-remove-btn" @click="removeSvcFunnelStep(i)" title="Remove">✕</button>
-            </div>
-          </div>
-          <div class="sf-form-actions">
-            <button class="sf-add-step-btn" @click="addSvcFunnelStep" :disabled="svcFunnelSteps.length >= 8">+ Step</button>
-            <div class="sf-form-actions-right">
-              <div v-if="svcFunnelCreateErr" class="sf-form-err">{{ svcFunnelCreateErr }}</div>
-              <button class="sf-btn-cancel" @click="svcFunnelShowCreate = false">Cancel</button>
-              <button class="sf-btn-create" @click="createSvcFunnel">Create Funnel</button>
-            </div>
-          </div>
-        </div>
+        <TraceFunnelEditor v-if="canWrite" ref="editor" :default-service="serviceName"
+          @created="loadSvcFunnels" @updated="loadSvcFunnels($event.id)" />
 
         <!-- Funnel pills -->
         <div v-if="svcFunnelLoaded && svcFunnels.length > 0" class="sf-pills">
@@ -1753,7 +1683,7 @@ function sfTotalLoss(steps: FunnelResult['steps']): number {
           </button>
         </div>
 
-        <div v-if="svcFunnelLoaded && svcFunnels.length === 0 && !svcFunnelShowCreate"
+        <div v-if="svcFunnelLoaded && svcFunnels.length === 0"
              class="sf-empty-hint">
           No funnels yet — create one to track drop-off through {{ serviceName }}
         </div>
@@ -1832,6 +1762,7 @@ function sfTotalLoss(steps: FunnelResult['steps']): number {
           </div>
         </div>
 
+        <p v-else-if="svcFunnelSel && !canWrite" class="sf-empty-hint">You need write access to run a funnel.</p>
         <div v-else-if="svcFunnelSel && svcFunnelLoaded" class="sf-no-result">
           <div>
             <strong>Run this funnel against trace data</strong>
