@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
+import FunnelDropOff from '../components/FunnelDropOff.vue'
 import TraceFunnelEditor from '../components/TraceFunnelEditor.vue'
 import { useApi } from '../composables/useApi'
 import { useAuth } from '../composables/useAuth'
@@ -204,7 +205,7 @@ async function deleteFunnel(id: string) {
                   <span v-else>
                     {{ step.pct_of_prev.toFixed(1) }}% from prev
                     <span v-if="step.drop_off > 0" class="funnel-dropoff">
-                      &minus;{{ step.drop_off.toLocaleString() }} dropped
+                      <FunnelDropOff :result="result" :step="i + 1">−{{ step.drop_off.toLocaleString() }} dropped</FunnelDropOff>
                     </span>
                   </span>
                 </div>

@@ -4,6 +4,7 @@ import { useApi } from '../composables/useApi'
 import { useAuth } from '../composables/useAuth'
 import { useTimeRangePreference } from '../composables/useTimeRangePreference'
 import type { Funnel, FunnelResult, FunnelStep } from '../types'
+import FunnelDropOff from './FunnelDropOff.vue'
 import DataTable from './DataTable.vue'
 import EmptyState from './EmptyState.vue'
 import TimePicker from './TimePicker.vue'
@@ -117,8 +118,10 @@ function filters(step: FunnelStep) {
           Largest drop
         </h3>
         <p>
-          <b>{{ (-largestDrop.change).toLocaleString() }} fewer {{ largestDrop.change === -1 ? 'trace' : 'traces' }}</b>
-          ({{ percent(-largestDrop.change, largestDrop.previous!) }})
+          <FunnelDropOff :result="result" :step="largestDrop.i + 1">
+            <b>{{ (-largestDrop.change).toLocaleString() }} fewer {{ largestDrop.change === -1 ? 'trace' : 'traces' }}</b>
+            ({{ percent(-largestDrop.change, largestDrop.previous!) }})
+          </FunnelDropOff>
           <span>{{ funnel.steps[largestDrop.i - 1]!.label }} → {{ largestDrop.step.label }}</span>
         </p>
       </div>
@@ -157,11 +160,11 @@ function filters(step: FunnelStep) {
             </td>
             <td>{{ percent(row.count, first) }}<span class="compact-label"> of step 1</span></td>
             <td>
-              <template v-if="row.previous != null">
+              <FunnelDropOff v-if="result && row.previous != null" :result="result" :step="row.i + 1">
                 {{ signed(row.change) }}{{ Math.abs(row.change).toLocaleString() }}
                 <span v-if="row.previous" class="delta">({{ signed(row.change) }}{{ percent(Math.abs(row.change), row.previous) }})</span>
                 <span class="compact-label"> vs. previous</span>
-              </template>
+              </FunnelDropOff>
               <span v-else class="baseline">—</span>
             </td>
           </template>

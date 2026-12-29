@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, shallowRef, onMounted, onUnmounted, computed, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import FunnelDropOff from '../components/FunnelDropOff.vue'
 import TraceFunnelEditor from '../components/TraceFunnelEditor.vue'
 import { useAuth } from '../composables/useAuth'
 import { useApi } from '../composables/useApi'
@@ -1750,7 +1751,7 @@ function sfTotalLoss(steps: FunnelResult['steps']): number {
               </div>
               <div class="sf-stage-stats">
                 <strong>{{ sfPctLabel(step, i) }}</strong>
-                <span v-if="i > 0">−{{ step.drop_off.toLocaleString() }} from prior</span>
+                <span v-if="i > 0"><FunnelDropOff :result="svcFunnelRes" :step="i + 1">−{{ step.drop_off.toLocaleString() }} from prior</FunnelDropOff></span>
                 <span v-else>baseline</span>
               </div>
             </li>

@@ -4,6 +4,11 @@ import { queryReply, queryUrl } from './query-contract'
 import type { Funnel } from '../../src/types'
 
 const url = '/services?view=funnels&funnel=payment'
+const dropSpan = {
+  timestamp: 1798516800000000000, trace_id: '0123456789abcdef0123456789abcdef', span_id: '1234567890abcdef',
+  service_name: 'payments', span_name: 'charge', http_method: 'POST', http_path: '/charge', http_status_code: 402,
+  duration_ns: 15500000, status: 'STATUS_CODE_ERROR',
+}
 const steps = [
   { label: 'Attempted', service_name: 'payments', http_path_prefix: '/charge' },
   { label: 'Sent to Stripe', service_name: 'payments', http_path_prefix: 'stripe.charge' },
@@ -35,12 +40,19 @@ async function stub(page: Page, role = 'admin') {
     }
     if (path === 'funnels') return state.failList ? route.fulfill({ status: 503 }) : route.fulfill({ json: { funnels } })
     if (path === 'funnels/new' && request.method() === 'DELETE') return route.fulfill({ json: { ok: true } })
+    if (path.endsWith('/drop-offs')) {
+      const { cursor } = request.postDataJSON()
+      return route.fulfill({ json: cursor
+        ? { rows: [{ ...dropSpan, trace_id: 'abcdef0123456789abcdef0123456789' }], next_cursor: null }
+        : { rows: [dropSpan], next_cursor: 'second-page' } })
+    }
     if (path.endsWith('/run')) {
       const { from, to } = request.postDataJSON()
       state.ranges.push((Date.parse(to) - Date.parse(from)) / 60000)
       if (state.failRun) return route.fulfill({ status: 503 })
       const funnel = funnels.find(f => path === 'funnels/' + f.id + '/run')!
-      return route.fulfill({ json: { funnel_id: funnel.id, ordered: state.ordered, steps: funnel.steps.map(({ label }, i) => ({
+      return route.fulfill({ json: { funnel_id: funnel.id, ordered: state.ordered,
+        drop_off_query: state.ordered ? { from, to, scope: 'report-scope' } : undefined, steps: funnel.steps.map(({ label }, i) => ({
         label, count: state.counts[i], pct_of_first: state.counts[i],
         pct_of_prev: i ? 100 * state.counts[i]! / (state.counts[i - 1] || 1) : 100,
         drop_off: i ? Math.max(0, state.counts[i - 1]! - state.counts[i]!) : 0,
@@ -62,6 +74,7 @@ test('only ordered reports describe counts as completed traces', async ({ page }
   await page.getByRole('button', { name: 'Refresh funnel' }).click()
   await expect(page.locator('.comparison')).toContainText('Final vs. first step')
   await expect(page.locator('.funnel-report footer')).toContainText('independently')
+  await expect(page.getByRole('button', { name: /dropped traces/ })).toHaveCount(0)
 })
 
 test('funnel compares against the first and previous steps, highlighting the largest absolute drop', async ({ page }) => {
@@ -238,5 +251,86 @@ for (const path of ['/funnels', '/services/payments?tab=funnels']) {
     await page.getByRole('button', { name: 'Save changes' }).click()
     await expect(page.getByText('Updated payment', { exact: true })).toHaveCount(2)
     expect(state.edits).toEqual([{ name: 'Updated payment', steps }])
+  })
+}
+
+test('the largest drop and step losses show only that transition in the original report window', async ({ page }) => {
+  const state = await stub(page)
+  state.ordered = true
+  state.counts = [100, 60, 58]
+  const report = page.waitForRequest('**/funnels/payment/run')
+  await page.goto(url)
+  const window = (await report).postDataJSON()
+  const drawer = page.getByRole('dialog', { name: 'Dropped traces' })
+  const largest = page.locator('.drop').getByRole('button')
+  const summaryQuery = page.waitForRequest('**/funnels/payment/drop-offs')
+  await largest.click()
+  const query = { ...window, scope: 'report-scope' }
+  expect((await summaryQuery).postDataJSON()).toEqual({ query, step: 2, cursor: null })
+  await expect(drawer).toContainText('40 traces reached Attempted')
+  await page.keyboard.press('Escape')
+  await expect(drawer).toBeHidden()
+  await expect(largest).toBeFocused()
+  const stepQuery = page.waitForRequest('**/funnels/payment/drop-offs')
+  await page.getByRole('button', { name: /View 2 dropped traces before step 3/ }).click()
+  expect((await stepQuery).postDataJSON()).toEqual({ query, step: 3, cursor: null })
+  await expect(drawer).toContainText('2 traces reached Sent to Stripe')
+  const row = drawer.getByRole('row', { name: /402/ })
+  await expect(row).toContainText('payments POST /charge')
+  await expect(row).toContainText('15.5ms')
+  const link = row.getByRole('link')
+  await expect(link).toHaveAttribute('href', '/trace/' + dropSpan.trace_id + '?span=' + dropSpan.span_id)
+  await expect(link).toHaveAttribute('target', '_blank')
+  const next = page.waitForRequest('**/funnels/payment/drop-offs')
+  await drawer.getByRole('button', { name: 'Load more' }).click()
+  expect((await next).postDataJSON()).toEqual({ query, step: 3, cursor: 'second-page' })
+  await expect(drawer.getByRole('link')).toHaveCount(2)
+  await expect(drawer.getByRole('button', { name: 'Load more' })).toHaveCount(0)
+  await drawer.getByRole('button', { name: 'Close dropped traces' }).click()
+  await expect(page).toHaveURL(/funnel=payment/)
+  expect(state.ranges).toHaveLength(1)
+})
+
+test('the mobile list retries failed queries and handles late data and stale reports', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const state = await stub(page)
+  state.ordered = true
+  state.counts = [100, 100, 99]
+  let status = 503
+  await page.route('**/funnels/payment/drop-offs', route => route.fulfill({ status, json: { rows: [], next_cursor: null } }))
+  await page.goto(url)
+  const button = page.locator('.breakdown').getByRole('button', { name: /View 1 dropped trace before step 3/ })
+  await expect(page.getByRole('row', { name: /Sent to Stripe/ }).getByRole('button')).toHaveCount(0)
+  await button.click()
+  const drawer = page.getByRole('dialog', { name: 'Dropped traces' })
+  await expect(drawer.getByRole('alert')).toContainText('Could not load')
+  status = 200
+  await drawer.getByRole('button', { name: 'Retry' }).click()
+  await expect(drawer).toContainText('No dropped traces found')
+  await page.keyboard.press('Escape')
+  await expect(drawer).toBeHidden()
+  status = 409
+  await page.getByRole('button', { name: 'Refresh funnel' }).click()
+  await button.click()
+  await expect(drawer.getByRole('alert')).toContainText('The funnel changed')
+  await expect(drawer.getByRole('button', { name: 'Retry' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(drawer).toBeHidden()
+  await page.unroute('**/funnels/payment/drop-offs')
+  await button.click()
+  await expect(drawer.getByRole('link')).toBeVisible()
+  expect(await drawer.locator('.list').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+})
+
+for (const path of ['/funnels', '/services/payments?tab=funnels']) {
+  test('the drop-off on ' + path + ' opens the selected funnel’s traces', async ({ page }) => {
+    const state = await stub(page)
+    state.ordered = true
+    await page.goto(path)
+    await page.getByText('Card payment', { exact: true }).first().click()
+    const request = page.waitForRequest('**/funnels/payment/drop-offs')
+    await page.getByRole('button', { name: /View 40 dropped traces before step 2/ }).click()
+    expect((await request).postDataJSON().step).toBe(2)
+    await expect(page.getByRole('dialog', { name: 'Dropped traces' }).getByRole('link')).toContainText(dropSpan.trace_id)
   })
 }
