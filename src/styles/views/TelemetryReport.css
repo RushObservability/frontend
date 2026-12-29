@@ -41,7 +41,7 @@ h3 { font-size: 13px; margin: 18px 0 4px; }
 .report-panel { border: 1px solid var(--border-default); border-radius: var(--r-lg); background: var(--bg-surface); }
 .report-bar { justify-content: space-between; padding: 0 var(--gutter); border-bottom: 1px solid var(--border-subtle); }
 .report-tabs { flex-wrap: wrap; gap: 0 22px; }
-.report-tabs button {
+.report-tabs :is(button, a) {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -51,11 +51,11 @@ h3 { font-size: 13px; margin: 18px 0 4px; }
   font-size: 13px;
   font-weight: 600;
 }
-.report-tabs button:is([aria-selected="true"],[aria-current="page"]) { border-color: var(--accent); color: var(--accent-hover); }
+.report-tabs :is(button, a):is([aria-selected="true"],[aria-current="page"],[aria-current="location"]) { border-color: var(--accent); color: var(--accent-hover); }
 .report-count { font: 11px/18px var(--font-mono); border-radius: var(--r-md); padding: 0 6px; background: var(--bg-overlay); }
 .report-tabs button:is([aria-selected="true"],[aria-current="page"]) .report-count { background: var(--accent-soft); }
 .report-link, .report-back { color: var(--text-secondary); font-size: 12px; }
-.report-link:hover, .report-back:hover, .report-tabs button:hover, summary:hover { color: var(--accent-hover); }
+.report-link:hover, .report-back:hover, .report-tabs :is(button, a):hover, summary:hover { color: var(--accent-hover); }
 .report-intro { padding: 19px var(--gutter); }
 .report-intro p, details p { margin-top: 5px; }
 .report-note, .report-method { border-top: 1px solid var(--border-subtle); padding: 12px var(--gutter); font-size: 12px; }
@@ -126,7 +126,7 @@ details p { line-height: 1.55; max-width: 95ch; }
   .report-panel .report-sources :deep(.data-table th) { overflow-wrap: anywhere; }
   h1 { font-size: 18px; }
   .report-tabs { gap: 0 14px; }
-  .report-tabs button { font-size: 12px; }
+  .report-tabs :is(button, a) { font-size: 12px; }
   .report-time { display: block; }
   .report-time::before { content: none; }
   .report-panel .report-list :is(th,td) { padding-inline: 7px; }

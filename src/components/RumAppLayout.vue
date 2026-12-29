@@ -7,6 +7,7 @@ defineProps<{ appName: string }>()
 
 const route = useRoute()
 const { isAdmin } = useAuth()
+const overview = computed(() => route.name === 'rum-detail')
 
 // `t` is the lookback in minutes on tab pages but a replay offset on the session page.
 const tabQuery = computed(() => route.name === 'rum-session' ? {} : { t: route.query.t })
@@ -22,32 +23,35 @@ const tabs = computed(() => [
 </script>
 
 <template>
-  <div class="rum">
-    <header class="rum-header">
-      <div class="rum-header-left">
-        <RouterLink class="back-btn" :to="{ name: 'rum' }">
-          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M9 3L5 7l4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          RUM
-        </RouterLink>
-        <div class="rum-title-block">
-          <span class="rum-kicker">Real user monitoring</span>
-          <h1 class="page-title">{{ appName }}</h1>
-        </div>
+  <div class="report-page rum">
+    <header class="report-header">
+      <div class="rum-title">
+        <RouterLink :to="{ name: 'rum' }">RUM</RouterLink>
+        <span aria-hidden="true">/</span>
+        <h1 :title="appName">{{ appName }}</h1>
       </div>
-      <div v-if="$slots.controls" class="rum-header-controls">
+      <div v-if="$slots.controls" class="report-controls">
         <slot name="controls" />
       </div>
     </header>
-    <nav class="rum-page-nav" aria-label="RUM application">
-      <RouterLink
-        v-for="tab in tabs"
-        :key="tab.name"
-        :to="{ name: tab.name, params: { appName }, query: tabQuery }"
-        :class="{ 'is-current': tab.children?.includes(String(route.name)) }"
-      >{{ tab.label }}</RouterLink>
-    </nav>
-    <slot />
+    <div :class="{ 'report-panel': overview }">
+      <div class="report-bar" :class="{ 'report-panel rum-nav-only': !overview }">
+        <nav class="report-tabs" aria-label="RUM application">
+          <RouterLink
+            v-for="tab in tabs"
+            :key="tab.name"
+            :to="{ name: tab.name, params: { appName }, query: tabQuery }"
+            :aria-current="tab.name === route.name ? 'page' : tab.children?.includes(String(route.name)) ? 'location' : undefined"
+          >{{ tab.label }}</RouterLink>
+          <RouterLink class="rum-explore-link" :to="{ name: 'explore-rum', query: { app: appName } }">
+            Explore events <span aria-hidden="true">→</span>
+          </RouterLink>
+        </nav>
+      </div>
+      <slot />
+    </div>
   </div>
 </template>
 
+<style scoped src="../styles/views/TelemetryReport.css"></style>
 <style scoped src="../styles/components/RumAppLayout.css"></style>

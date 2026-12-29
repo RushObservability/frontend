@@ -1,4 +1,4 @@
-import { computed, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { applyTimeRangeOverride, DEFAULT_TIME_RANGE_MINUTES, useTimeRangePreference } from './useTimeRangePreference'
 
@@ -12,15 +12,21 @@ export function useRumTimeRange() {
   const minutes = useTimeRangePreference()
   applyTimeRangeOverride(route.query.t)
 
+  const end = ref(new Date())
+  function refresh() {
+    end.value = new Date()
+  }
+
   watch(minutes, value => {
+    refresh()
     const query = { ...route.query, t: value === DEFAULT_TIME_RANGE_MINUTES ? undefined : String(value) }
     void router.replace({ query })
   })
 
   const timeRange = computed(() => {
-    const to = new Date()
+    const to = end.value
     return { from: new Date(to.getTime() - minutes.value * 60_000).toISOString(), to: to.toISOString() }
   })
 
-  return { minutes, timeRange }
+  return { minutes, timeRange, refresh }
 }

@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import { ref, computed, shallowRef, watch } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import type { RumAppOverview } from '../types'
+import { formatDurationMs } from '../lib/rumTime'
+import { filtersToSearch } from '../lib/searchQuery'
+import { formatVitalValue, vitalRating, vitals } from '../lib/rumVitals'
 import EmptyState from '../components/EmptyState.vue'
+import ReportRefresh from '../components/ReportRefresh.vue'
 import TimePicker from '../components/TimePicker.vue'
 import DataTable from '../components/DataTable.vue'
 import RumAppLayout from '../components/RumAppLayout.vue'
@@ -17,7 +21,9 @@ const route = useRoute()
 const api = useApi()
 
 const { activeTenant } = useTenant()
-const { minutes: selectedPreset, timeRange } = useRumTimeRange()
+const { minutes, timeRange, refresh } = useRumTimeRange()
+const pageStart = ref(0)
+const showGuide = ref(false)
 const loadingData = ref(false)
 const overview = shallowRef<RumAppOverview>()
 const summary = computed(() => {
@@ -25,315 +31,239 @@ const summary = computed(() => {
   return typeof totals?.sessions === 'number' ? totals : null
 })
 
-watch([() => props.appName, timeRange, activeTenant], async ([appName, range], _old, onCleanup) => {
+watch([() => props.appName, timeRange, activeTenant], async ([appName, range, tenant], previous, onCleanup) => {
   const controller = new AbortController()
   onCleanup(() => controller.abort())
+  if (appName !== previous?.[0] || tenant !== previous?.[2]) {
+    overview.value = undefined
+  }
   loadingData.value = true
   const result = await api.rumAppOverview(appName, range, controller.signal).catch(() => undefined)
   if (controller.signal.aborted) return
+  pageStart.value = 0
   overview.value = result
   loadingData.value = false
 }, { immediate: true })
 
-// ═══ Formatters ═══
-function formatCompact(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
-  return n.toString()
+const ratingLabels = { good: 'Good', 'needs-improvement': 'Needs improvement', poor: 'Poor', unknown: 'Unrated' }
+const vitalRows = computed(() => (overview.value?.vitals ?? []).map(row => ({
+  ...row,
+  guide: vitals[row.VitalName],
+  rating: vitalRating(row.VitalName, row.p75),
+})))
+
+const pageLimit = 5
+const maxViews = computed(() => Math.max(1, ...(overview.value?.pages ?? []).map(row => row.views)))
+const pages = computed(() => (overview.value?.pages ?? []).slice(pageStart.value, pageStart.value + pageLimit).map(row => ({
+  ...row,
+  search: filtersToSearch([{ field: 'page_path', op: '=', value: row.PagePath }]).search,
+})))
+
+function percent(value: number | undefined) {
+  return value == null || !Number.isFinite(value) ? '—' : `${Number(value.toFixed(1))}%`
 }
 
-function rangeLabel(minutes: number): string {
-  if (minutes < 60) return `${minutes}m`
-  if (minutes < 1440) return `${minutes / 60}h`
-  if (minutes === 1440) return '24h'
-  return `${minutes / 1440}d`
+function loadTime(ms: number) {
+  // The summary returns zero if no pageview supplied a load time.
+  return ms > 0 ? formatDurationMs(ms) : '—'
 }
 
-function formatDuration(ms: number | null | undefined): string {
-  if (ms == null || isNaN(ms)) return '—'
-  if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`
-  return `${ms.toFixed(0)}ms`
+function sessionLink(sessionId: string) {
+  return { name: 'rum-session', params: { appName: props.appName, sessionId } }
 }
 
-function formatVitalValue(name: string, value: number): string {
-  if (name === 'CLS') return value.toFixed(3)
-  if (value >= 1000) return `${(value / 1000).toFixed(2)}s`
-  return `${value.toFixed(0)}ms`
-}
-
-function ratingColor(rating: string): string {
-  if (rating === 'good') return 'var(--ok, #47b881)'
-  if (rating === 'needs-improvement') return 'var(--warning, #eab308)'
-  return 'var(--error, #e5584f)'
-}
-
-function vitalThresholds(name: string): { good: number; poor: number } {
-  switch (name) {
-    case 'LCP': return { good: 2500, poor: 4000 }
-    case 'CLS': return { good: 0.1, poor: 0.25 }
-    case 'INP': return { good: 200, poor: 500 }
-    case 'FCP': return { good: 1800, poor: 3000 }
-    case 'TTFB': return { good: 800, poor: 1800 }
-    default: return { good: 100, poor: 300 }
-  }
-}
-
-function vitalRating(name: string, value: number): string {
-  const t = vitalThresholds(name)
-  if (value <= t.good) return 'good'
-  if (value <= t.poor) return 'needs-improvement'
-  return 'poor'
-}
-
-// ═══ Help tooltip ═══
-const vitalDescriptions: Record<string, { full: string; desc: string; good: string; poor: string }> = {
-  LCP: { full: 'Largest Contentful Paint', desc: 'Time until the largest visible element finishes rendering. Measures perceived load speed.', good: '\u2264 2.5s', poor: '> 4s' },
-  FCP: { full: 'First Contentful Paint', desc: 'Time until the browser renders the first piece of DOM content. Measures initial visual response.', good: '\u2264 1.8s', poor: '> 3s' },
-  INP: { full: 'Interaction to Next Paint', desc: 'Latency from user input to the next visual update. Measures responsiveness.', good: '\u2264 200ms', poor: '> 500ms' },
-  CLS: { full: 'Cumulative Layout Shift', desc: 'Sum of unexpected layout shift scores. Measures visual stability.', good: '\u2264 0.1', poor: '> 0.25' },
-  TTFB: { full: 'Time to First Byte', desc: 'Time from navigation start until the first byte of the response. Measures server responsiveness.', good: '\u2264 800ms', poor: '> 1.8s' },
-}
-
-function vitalP75(name: string): string {
-  const value = overview.value?.vitals?.find(v => v.VitalName === name)?.p75
-  if (value == null) return '—'
-  return name === 'CLS' ? value.toFixed(2) : formatVitalValue(name, value)
-}
-
-const errorRatePct = computed(() => (summary.value?.error_rate ?? 0) * 100)
-
-function truncate(s: string, max: number): string {
-  return s.length > max ? s.slice(0, max) + '...' : s
-}
-
-function openSession(id: string) {
-  router.push({ name: 'rum-session', params: { appName: props.appName, sessionId: id } })
-}
-
-function openError(fingerprint: string) {
-  router.push({ name: 'rum-error', params: { appName: props.appName, fingerprint } })
+function errorLink(fingerprint: string) {
+  return { name: 'rum-error', params: { appName: props.appName, fingerprint } }
 }
 </script>
 
 <template>
   <RumAppLayout :app-name="appName">
     <template #controls>
-      <span class="rum-window">Last {{ rangeLabel(selectedPreset) }}</span>
-      <TimePicker v-model="selectedPreset" />
+      <TimePicker v-model="minutes" />
+      <ReportRefresh :disabled="loadingData" @click="refresh" />
     </template>
 
-    <!-- ═══ Loading indicator ═══ -->
-    <div v-if="loadingData" class="loading-bar"></div>
-    <EmptyState v-else-if="!overview" title="Could not load the app overview" tone="error" compact />
-    <EmptyState v-else-if="!summary" title="Could not load the summary" tone="error" compact />
+    <EmptyState v-if="!overview && loadingData" title="Loading app overview…" tone="loading" compact />
+    <EmptyState v-else-if="!overview" title="Could not load the app overview" tone="error" compact>
+      <template #action><button class="text-link" @click="refresh">Retry</button></template>
+    </EmptyState>
 
-    <!-- ═══ Top Metrics Bar ═══ -->
-    <div v-if="overview" class="metrics-bar" :class="{ dimmed: loadingData }">
-      <div class="metric-item">
-        <div class="metric-icon">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+    <div v-else class="overview" :aria-busy="loadingData">
+      <EmptyState v-if="!summary" title="Could not load the summary" tone="error" compact />
+      <p v-else-if="!summary.sessions" class="session-note">
+        <span v-if="overview.pages?.length || overview.vitals?.length">
+          These events have no session ID, so session metrics are unavailable.
+        </span>
+        <span v-else>No sessions recorded. Try a longer time range.</span>
+      </p>
+      <dl v-else class="activity" aria-label="Session activity">
+        <div>
+          <dt>Sessions</dt>
+          <dd>
+            <RouterLink :to="{ name: 'rum-sessions', params: { appName }, query: route.query }">
+              {{ summary.sessions.toLocaleString() }}
+            </RouterLink>
+          </dd>
         </div>
-        <div class="metric-label">p75 INP</div>
-        <div class="metric-value">{{ vitalP75('INP') }}</div>
-      </div>
-      <div class="metric-sep"></div>
-      <div class="metric-item">
-        <div class="metric-icon">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+        <div><dt>Users</dt><dd>{{ summary.users?.toLocaleString() ?? '—' }}</dd></div>
+        <div><dt>Page views</dt><dd>{{ summary.page_views?.toLocaleString() ?? '—' }}</dd></div>
+        <div><dt>Avg. page load</dt><dd>{{ loadTime(summary.avg_load_ms) }}</dd></div>
+        <div><dt>Bounce rate</dt><dd>{{ percent(summary.bounce_rate * 100) }}</dd></div>
+        <div>
+          <dt>Sessions with errors</dt>
+          <dd>
+            <RouterLink
+              :class="{ errors: summary.error_rate > 0 }"
+              :to="{ name: 'rum-sessions', params: { appName }, query: { t: route.query.t, has_error: '1' } }"
+            >{{ percent(summary.error_rate * 100) }}</RouterLink>
+            <small v-if="summary.error_sessions != null">{{ summary.error_sessions.toLocaleString() }} of {{ summary.sessions.toLocaleString() }}</small>
+          </dd>
         </div>
-        <div class="metric-label">p75 CLS</div>
-        <div class="metric-value">{{ vitalP75('CLS') }}</div>
-      </div>
-      <div class="metric-sep"></div>
-      <div class="metric-item">
-        <div class="metric-icon">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-        </div>
-        <div class="metric-label">Avg page load</div>
-        <div class="metric-value">{{ summary ? formatDuration(summary.avg_load_ms) : '—' }}</div>
-      </div>
-      <div class="metric-sep"></div>
-      <div class="metric-item">
-        <div class="metric-icon metric-icon-error">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
-        </div>
-        <div class="metric-label" title="Sessions with at least one error">Error rate</div>
-        <div class="metric-value" :class="{ 'has-errors': errorRatePct > 0 }">{{ summary ? errorRatePct.toFixed(errorRatePct < 10 ? 1 : 0) : '—' }}<span v-if="summary" class="metric-unit">%</span></div>
-      </div>
-      <div class="metric-sep"></div>
-      <div class="metric-item">
-        <div class="metric-icon">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-        </div>
-        <div class="metric-label">Users</div>
-        <div class="metric-value">{{ summary ? formatCompact(summary.users) : '—' }}</div>
-      </div>
-      <div class="metric-sep"></div>
-      <div class="metric-item">
-        <div class="metric-icon">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-        </div>
-        <div class="metric-label">Sessions</div>
-        <div class="metric-value">{{ summary ? formatCompact(summary.sessions) : '—' }}</div>
-      </div>
-    </div>
+      </dl>
 
-    <!-- ═══ Web Vitals + Pages/Errors Layout ═══ -->
-    <div v-if="overview" class="section-header-row">
-      <div class="section-title">Web Vitals</div>
-      <span class="section-context">p75 performance and rating distribution · last {{ rangeLabel(selectedPreset) }}</span>
-    </div>
-
-    <div v-if="overview" class="main-layout" :class="{ dimmed: loadingData }">
-      <!-- Left column: Web Vitals + Sessions -->
-      <div class="main-col">
-        <div class="vitals-list" v-if="overview.vitals?.length">
-          <div v-for="v in overview.vitals" :key="v.VitalName" class="vital-row" :class="'rating-' + vitalRating(v.VitalName, v.p75)">
-            <div class="vital-row-top">
-              <span class="vital-name vital-has-tip">
-                {{ v.VitalName }}
-                <div v-if="vitalDescriptions[v.VitalName]" class="vital-tip">
-                  <div class="vital-tip-title">{{ vitalDescriptions[v.VitalName]!.full }}</div>
-                  <div class="vital-tip-desc">{{ vitalDescriptions[v.VitalName]!.desc }}</div>
-                  <div class="vital-tip-thresholds">
-                    <span class="vh-good">Good: {{ vitalDescriptions[v.VitalName]!.good }}</span>
-                    <span class="vh-poor">Poor: {{ vitalDescriptions[v.VitalName]!.poor }}</span>
-                  </div>
-                </div>
-              </span>
-              <span class="vital-p75-inline">{{ formatVitalValue(v.VitalName, v.p75) }}</span>
-              <span class="vital-p75-label">p75</span>
-              <span
-                class="vital-badge"
-                :style="{ background: ratingColor(vitalRating(v.VitalName, v.p75)) }"
-              >
-                {{ vitalRating(v.VitalName, v.p75) }}
-              </span>
-            </div>
-            <div class="vital-bar">
-              <div class="vital-bar-seg good" :style="{ width: v.good_pct + '%' }" :title="'Good: ' + v.good_pct.toFixed(1) + '%'"></div>
-              <div class="vital-bar-seg needs-imp" :style="{ width: v.needs_improvement_pct + '%' }" :title="'Needs improvement: ' + v.needs_improvement_pct.toFixed(1) + '%'"></div>
-              <div class="vital-bar-seg poor" :style="{ width: v.poor_pct + '%' }" :title="'Poor: ' + v.poor_pct.toFixed(1) + '%'"></div>
-            </div>
-            <div class="vital-pct-row">
-              <span class="good-text">{{ v.good_pct.toFixed(0) }}% good</span>
-              <span class="ni-text">{{ v.needs_improvement_pct.toFixed(0) }}% needs improvement</span>
-              <span class="poor-text">{{ v.poor_pct.toFixed(0) }}% poor</span>
-            </div>
-          </div>
-        </div>
-        <EmptyState v-else-if="!overview.vitals" title="Could not load web vitals" tone="error" compact />
-        <div v-else class="empty-section muted">No web vitals data for this period.</div>
-
-        <!-- Sessions -->
-        <div class="stacked-panel">
-          <div class="panel-head">
-            <div>
-              <div class="section-title">Sessions</div>
-              <div class="panel-subtitle">Most recent browser sessions</div>
-            </div>
-            <RouterLink class="panel-count panel-link" :to="{ name: 'rum-sessions', params: { appName }, query: route.query }">All sessions</RouterLink>
-          </div>
-          <DataTable v-if="overview.sessions?.length" class="rum-table" bare>
+      <div class="performance">
+        <section aria-labelledby="vitals-heading">
+          <header class="section-heading">
+            <h2 id="vitals-heading">Web Vitals</h2>
+            <button v-if="vitalRows.length" class="text-link" :aria-expanded="showGuide" @click="showGuide = !showGuide">
+              {{ showGuide ? 'Hide thresholds' : 'Show thresholds' }}
+            </button>
+          </header>
+          <DataTable v-if="vitalRows.length" class="vitals-table" bare>
             <thead>
               <tr>
-                <th>Session</th>
-                <th>User</th>
-                <th>Browser</th>
-                <th class="num">Pages</th>
-                <th class="num">Errors</th>
-                <th class="num">Duration</th>
+                <th>Metric</th>
+                <th title="75th percentile">p75</th>
+                <th>
+                  <span class="distribution-key"><span>Good</span><span>Needs work</span><span>Poor</span></span>
+                </th>
               </tr>
             </thead>
             <tbody>
-              <tr
-                v-for="s in overview.sessions"
-                :key="s.SessionId"
-                class="clickable-row"
-                @click="openSession(s.SessionId)"
-              >
-                <td class="mono"><RouterLink :to="{ name: 'rum-session', params: { appName, sessionId: s.SessionId } }" @click.stop>{{ s.SessionId.slice(0, 8) }}…</RouterLink></td>
-                <td>{{ s.UserId || '\u2014' }}</td>
-                <td>{{ s.browser }}</td>
-                <td class="num">{{ s.page_count }}</td>
-                <td class="num" :class="{ 'has-errors': s.error_count > 0 }">{{ s.error_count }}</td>
-                <td class="num">{{ s.duration_s.toFixed(1) }}s</td>
+              <tr v-for="v in vitalRows" :key="v.VitalName">
+                <td>
+                  <strong>{{ v.VitalName }}</strong>
+                  <span class="detail">{{ v.guide?.name }}</span>
+                  <p v-if="showGuide && v.guide" class="explanation">{{ v.guide.description }}</p>
+                </td>
+                <td>
+                  <span class="measurement">{{ formatVitalValue(v.VitalName, v.p75) }}</span>
+                  <span class="rating" :class="v.rating">{{ ratingLabels[v.rating] }}</span>
+                </td>
+                <td>
+                  <div class="distribution" aria-hidden="true">
+                    <i :style="{ width: v.good_pct + '%' }"></i>
+                    <i :style="{ width: v.needs_improvement_pct + '%' }"></i>
+                    <i :style="{ width: v.poor_pct + '%' }"></i>
+                  </div>
+                  <div class="shares">
+                    <span>{{ percent(v.good_pct) }}<span class="share-label"> good</span></span>
+                    <span>{{ percent(v.needs_improvement_pct) }}<span class="share-label"> needs work</span></span>
+                    <span>{{ percent(v.poor_pct) }}<span class="share-label"> poor</span></span>
+                  </div>
+                  <p v-if="showGuide && v.guide" class="explanation">
+                    Good ≤ {{ formatVitalValue(v.VitalName, v.guide.good) }} · Poor &gt; {{ formatVitalValue(v.VitalName, v.guide.poor) }}
+                  </p>
+                </td>
               </tr>
             </tbody>
           </DataTable>
-          <EmptyState v-else-if="!overview.sessions" title="Could not load sessions" tone="error" compact />
-          <div v-else class="empty-section muted">No sessions in this period.</div>
-        </div>
-      </div>
+          <EmptyState v-else-if="!overview.vitals" title="Could not load web vitals" tone="error" compact />
+          <p v-else class="blank">No Web Vitals recorded in this period.</p>
+        </section>
 
-      <!-- Right column: Top Pages + Errors -->
-      <div class="main-col">
-        <!-- Top Pages -->
-        <div class="stacked-panel">
-          <div class="panel-head">
-            <div>
-              <div class="section-title">Top pages</div>
-              <div class="panel-subtitle">Where users are spending time in the app</div>
+        <section aria-labelledby="pages-heading">
+          <header class="section-heading">
+            <h2 id="pages-heading">Top pages</h2>
+            <div v-if="overview.pages && overview.pages.length > pageLimit" class="page-controls">
+              <span aria-live="polite">{{ pageStart + 1 }}–{{ pageStart + pages.length }} of {{ overview.pages.length }}</span>
+              <button aria-label="Previous pages" :disabled="!pageStart" @click="pageStart -= pageLimit">‹</button>
+              <button aria-label="Next pages" :disabled="pageStart + pageLimit >= overview.pages.length" @click="pageStart += pageLimit">›</button>
             </div>
-            <span v-if="overview.pages" class="panel-count">{{ overview.pages.length }} routes</span>
-          </div>
-          <DataTable v-if="overview.pages?.length" class="rum-table" bare>
+          </header>
+          <DataTable v-if="pages.length" class="pages-table" :class="{ 'no-sessions': summary?.sessions === 0 }" bare>
             <thead>
               <tr>
                 <th>Page</th>
                 <th class="num">Views</th>
-                <th class="num">Sessions</th>
-                <th class="num">Avg Load</th>
+                <th v-if="summary?.sessions !== 0" class="num">Sessions</th>
+                <th class="num">Avg. load</th>
                 <th class="num">Errors</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="p in overview.pages.slice(0, 10)" :key="p.PagePath">
-                <td class="mono page-cell" :title="p.PagePath">{{ truncate(p.PagePath, 30) }}</td>
-                <td class="num">{{ formatCompact(p.views) }}</td>
-                <td class="num">{{ formatCompact(p.unique_sessions) }}</td>
-                <td class="num">{{ formatDuration(p.avg_load_ms) }}</td>
-                <td class="num" :class="{ 'has-errors': p.error_count > 0 }">{{ p.error_count }}</td>
+              <tr v-for="p in pages" :key="p.PagePath">
+                <td>
+                  <RouterLink
+                    v-if="p.search" class="path" :title="'Explore events for ' + p.PagePath"
+                    :to="{ name: 'explore-rum', query: { app: appName, q: p.search } }"
+                  >{{ p.PagePath }}</RouterLink>
+                  <span v-else class="path">{{ p.PagePath || 'Unknown page' }}</span>
+                </td>
+                <td class="num" data-label="Views">
+                  <span class="volume" :style="{ '--digits': maxViews.toLocaleString().length + 'ch' }">
+                    <span aria-hidden="true"><i :style="{ width: p.views / maxViews * 100 + '%' }"></i></span>
+                    {{ p.views.toLocaleString() }}
+                  </span>
+                </td>
+                <td v-if="summary?.sessions !== 0" class="num" data-label="Sessions">{{ p.unique_sessions.toLocaleString() }}</td>
+                <td class="num" data-label="Avg. load">{{ loadTime(p.avg_load_ms) }}</td>
+                <td class="num" data-label="Errors" :class="{ errors: p.error_count > 0 }">{{ p.error_count.toLocaleString() }}</td>
               </tr>
             </tbody>
           </DataTable>
           <EmptyState v-else-if="!overview.pages" title="Could not load top pages" tone="error" compact />
-          <div v-else class="empty-section muted">No page data.</div>
-        </div>
-
-        <!-- Errors -->
-        <div class="stacked-panel">
-          <div class="panel-head">
-            <div>
-              <div class="section-title">Errors</div>
-              <div class="panel-subtitle">Active client-side issues</div>
-            </div>
-            <RouterLink class="panel-count panel-link" :to="{ name: 'rum-errors', params: { appName }, query: route.query }">All errors</RouterLink>
-          </div>
-          <DataTable v-if="overview.errors?.length" class="rum-table" bare>
-            <thead>
-              <tr>
-                <th>Message</th>
-                <th class="num">Count</th>
-                <th class="num">Sessions</th>
-                <th>Type</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="e in overview.errors" :key="e.fingerprint" class="clickable-row" @click="openError(e.fingerprint)">
-                <td class="mono err-cell" :title="e.message"><RouterLink :to="{ name: 'rum-error', params: { appName, fingerprint: e.fingerprint } }" @click.stop>{{ truncate(e.message, 40) }}</RouterLink></td>
-                <td class="num">{{ formatCompact(e.count) }}</td>
-                <td class="num">{{ e.sessions }}</td>
-                <td class="mono">{{ e.error_type || '\u2014' }}</td>
-              </tr>
-            </tbody>
-          </DataTable>
-          <EmptyState v-else-if="!overview.errors" title="Could not load errors" tone="error" compact />
-          <div v-else class="empty-section muted">No errors in this period.</div>
-        </div>
+          <p v-else class="blank">No page views in this period.</p>
+        </section>
       </div>
-    </div>
 
+      <section class="activity-section" aria-labelledby="errors-heading">
+        <header class="section-heading">
+          <h2 id="errors-heading">Errors</h2>
+          <span v-if="overview.errors?.length === 0">No errors in this period.</span>
+          <RouterLink :to="{ name: 'rum-errors', params: { appName }, query: route.query }">All errors <span aria-hidden="true">→</span></RouterLink>
+        </header>
+        <DataTable v-if="overview.errors?.length" class="errors-table" bare>
+          <thead>
+            <tr><th>Message</th><th>Type</th><th class="num">Occurrences</th><th class="num">Sessions</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="e in overview.errors" :key="e.fingerprint" class="clickable" @click="router.push(errorLink(e.fingerprint))">
+              <td><RouterLink :to="errorLink(e.fingerprint)" @click.stop>{{ e.message || 'Unknown error' }}</RouterLink></td>
+              <td data-label="Type">{{ e.error_type || '—' }}</td>
+              <td class="num errors" data-label="Occurrences">{{ e.count.toLocaleString() }}</td>
+              <td class="num" data-label="Sessions">{{ e.sessions.toLocaleString() }}</td>
+            </tr>
+          </tbody>
+        </DataTable>
+        <EmptyState v-else-if="!overview.errors" title="Could not load errors" tone="error" compact />
+      </section>
+
+      <section class="activity-section" aria-labelledby="sessions-heading">
+        <header class="section-heading">
+          <h2 id="sessions-heading">Recent sessions</h2>
+          <span v-if="overview.sessions?.length === 0">No sessions in this period.</span>
+          <RouterLink :to="{ name: 'rum-sessions', params: { appName }, query: route.query }">All sessions <span aria-hidden="true">→</span></RouterLink>
+        </header>
+        <DataTable v-if="overview.sessions?.length" class="sessions-table" bare>
+          <thead>
+            <tr><th>Session</th><th>User</th><th>Browser</th><th class="num">Pages</th><th class="num">Errors</th><th class="num">Duration</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="s in overview.sessions" :key="s.SessionId" class="clickable" @click="router.push(sessionLink(s.SessionId))">
+              <td><RouterLink :to="sessionLink(s.SessionId)" :title="s.SessionId" @click.stop>{{ s.SessionId }}</RouterLink></td>
+              <td data-label="User">{{ s.UserId || '—' }}</td>
+              <td data-label="Browser">{{ s.browser || '—' }}</td>
+              <td class="num" data-label="Pages">{{ s.page_count }}</td>
+              <td class="num" data-label="Errors" :class="{ errors: s.error_count > 0 }">{{ s.error_count }}</td>
+              <td class="num" data-label="Duration">{{ formatDurationMs(s.duration_s * 1000) }}</td>
+            </tr>
+          </tbody>
+        </DataTable>
+        <EmptyState v-else-if="!overview.sessions" title="Could not load sessions" tone="error" compact />
+      </section>
+    </div>
   </RumAppLayout>
 </template>
 

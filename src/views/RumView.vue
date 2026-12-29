@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { UnsupportedRumGrouping, useApi } from '../composables/useApi'
 import type { RumAppEntry, RumVitalsSummary } from '../types'
 import { useTimeRangePreference } from '../composables/useTimeRangePreference'
+import { formatVitalValue, vitalRating } from '../lib/rumVitals'
 import { settleWithLimit } from '../lib/settleWithLimit'
 
 const router = useRouter()
@@ -60,26 +61,6 @@ function openApp(app: RumAppEntry) {
 
 function getVital(appName: string, vitalName: string): RumVitalsSummary | undefined {
   return appVitals.value.get(appName)?.find(v => v.VitalName === vitalName)
-}
-
-function formatVitalValue(name: string, value: number): string {
-  if (name === 'CLS') return value.toFixed(3)
-  if (value >= 1000) return `${(value / 1000).toFixed(2)}s`
-  return `${value.toFixed(0)}ms`
-}
-
-function vitalRating(name: string, value: number): string {
-  const thresholds: Record<string, { good: number; poor: number }> = {
-    LCP: { good: 2500, poor: 4000 },
-    CLS: { good: 0.1, poor: 0.25 },
-    INP: { good: 200, poor: 500 },
-    FCP: { good: 1800, poor: 3000 },
-    TTFB: { good: 800, poor: 1800 },
-  }
-  const t = thresholds[name] || { good: 100, poor: 300 }
-  if (value <= t.good) return 'good'
-  if (value <= t.poor) return 'needs-improvement'
-  return 'poor'
 }
 
 function humanize(n: number): string {
