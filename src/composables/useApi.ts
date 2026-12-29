@@ -144,6 +144,8 @@ import type {
   Funnel,
   FunnelStep,
   FunnelResult,
+  FunnelDropOffQuery,
+  FunnelEntrySpan,
   MetricFirewallRule,
   MetricFirewallSample,
   MetricFirewallPreviewResult,
@@ -838,6 +840,12 @@ export function useApi() {
 
   async function runFunnel(id: string, from: string, to: string, signal?: AbortSignal): Promise<FunnelResult> {
     return await request(`/funnels/${encodePathSegment(id)}/run`, { method: 'POST', body: JSON.stringify({ from, to }), signal })
+  }
+
+  async function funnelDropOffs(id: string, query: FunnelDropOffQuery, step: number, cursor: string | null, signal: AbortSignal) {
+    return request<{ rows: FunnelEntrySpan[]; next_cursor: string | null }>(`/funnels/${encodePathSegment(id)}/drop-offs`, {
+      method: 'POST', body: JSON.stringify({ query, step, cursor }), signal,
+    })
   }
 
   // ── SLO API ──
@@ -2445,7 +2453,7 @@ export function useApi() {
     listChannels, createChannel, updateChannel, deleteChannel, testChannel, notifyChannel, listNotificationLog,
     listAlertRoutes, createAlertRoute, updateAlertRoute, deleteAlertRoute,
     listMaintenanceWindows, createMaintenanceWindow, deleteMaintenanceWindow,
-    listFunnels, createFunnel, updateFunnel, deleteFunnel, runFunnel,
+    listFunnels, createFunnel, updateFunnel, deleteFunnel, runFunnel, funnelDropOffs,
     listSlos, createSlo, getSlo, updateSlo, replaceSloMaintenanceExclusions, deleteSlo, listSloEvents,
     listAnomalyRules, createAnomalyRule, getAnomalyRule, updateAnomalyRule, deleteAnomalyRule, listAllAnomalyEvents, getAnomalyEvent, getEventCorrelations, getEventEvidence, analyzeAnomalyEvent,
     listDeploys, createDeploy, queryProfiles, profileSeries,
