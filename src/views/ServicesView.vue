@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, computed, watch, onUnmounted } from 'vue'
+import { ref, onMounted, computed, watch, onUnmounted, defineAsyncComponent } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import { useAuth } from '../composables/useAuth'
@@ -11,6 +11,8 @@ import type { ServiceEntry, GraphNode, GraphEdge, Funnel, FunnelResult, FunnelSt
 import TimePicker from '../components/TimePicker.vue'
 import DataTable, { type DataTableColumn } from '../components/DataTable.vue'
 import EmptyState from '../components/EmptyState.vue'
+
+const ServiceMap = defineAsyncComponent(() => import('../components/ServiceMap.vue'))
 
 const router = useRouter()
 const route  = useRoute()
@@ -35,6 +37,8 @@ const graphNodes = ref<GraphNode[]>([])
 const graphEdges = ref<GraphEdge[]>([])
 const graphMinutes = useTimeRangePreference()
 const graphLoading = ref(false)
+const graphError = ref(false)
+const graphSnapshotMinutes = ref(graphMinutes.value)
 
 // Catalog state
 const catalogMinutes = graphMinutes
@@ -216,11 +220,15 @@ async function loadGraphData(signal?: AbortSignal) {
   try {
     const result = await api.serviceGraph(minutes, signal)
     if (graphRequest !== request || signal?.aborted || minutes !== graphMinutes.value) return
-    if (!Array.isArray(result.nodes) || !Array.isArray(result.edges)) return
+    if (!Array.isArray(result.nodes) || !Array.isArray(result.edges)) throw new Error('Invalid service graph')
+    graphError.value = false
+    // The API caps graph queries at seven days. Keep rates tied to the displayed snapshot.
+    graphSnapshotMinutes.value = Math.min(10080, minutes)
     graphNodes.value = result.nodes
     graphEdges.value = result.edges
     graphUpdatedAt = Date.now()
   } catch (error) {
+    if (graphRequest === request && !signal?.aborted) graphError.value = true
     if (signal && !signal.aborted) throw error
   } finally {
     if (graphRequest === request) {
@@ -257,227 +265,6 @@ onUnmounted(() => {
   graphLoop.stop()
   window.removeEventListener('keydown', onFvKey)
 })
-
-// Graph layout — services are drawn as full data cards (rounded rectangles),
-// always showing their metrics (name + req/s + error % + P50/P95/P99). Uniform
-// size so there's no jarring resize on hover.
-interface LayoutNode extends GraphNode { x: number; y: number; w: number; h: number }
-
-const nodeCount = computed(() => graphNodes.value.length)
-// Cards stay large and full of data; they shrink only slightly past ~28 services
-// so a busy map still fits. dense only thins/straightens edges, never the cards.
-const dense = computed(() => nodeCount.value > 16)
-const CARD_W = computed(() => (nodeCount.value > 28 ? 174 : 190))
-const CARD_H = computed(() => (nodeCount.value > 28 ? 92 : 100))
-
-// Grow the canvas with the service count so the large cards have room to spread.
-const SVG_W = computed(() => {
-  const n = nodeCount.value
-  return n <= 10 ? 1240 : Math.round(1240 + (n - 10) * 88)
-})
-const SVG_H = computed(() => Math.round((SVG_W.value * 2) / 3))
-
-// Deterministic force-directed layout (no deps, no animation): seed nodes on a
-// ring by index, then relax with repulsion + edge springs + centering + a
-// rectangle-aware collision pass. Deterministic so the 30s auto-refresh doesn't
-// make the map jump around. Small graphs stay essentially ring-shaped.
-const layoutNodes = computed<LayoutNode[]>(() => {
-  const nodes = graphNodes.value
-  const W = SVG_W.value, H = SVG_H.value, CW = CARD_W.value, CH = CARD_H.value
-  if (nodes.length === 0) return []
-  const dims = nodes.map(() => ({ w: CW, h: CH }))
-  const mk = (nd: GraphNode, i: number, x: number, y: number): LayoutNode =>
-    ({ ...nd, x, y, w: dims[i]!.w, h: dims[i]!.h })
-  if (nodes.length === 1) return [mk(nodes[0]!, 0, W / 2, H / 2)]
-
-  const n = nodes.length
-  const cx = W / 2, cy = H / 2
-  // Bounding radius of each card, used for collision + edge ideal length.
-  const rad = dims.map((d) => Math.hypot(d.w / 2, d.h / 2))
-  const maxRad = Math.max(...rad)
-  const seedR = Math.min(cx, cy) - maxRad - 14
-  const pos = nodes.map((_, i) => {
-    const a = (2 * Math.PI * i) / n - Math.PI / 2
-    return { x: cx + seedR * Math.cos(a), y: cy + seedR * Math.sin(a) }
-  })
-  // Small graphs: the seed ring already looks clean, skip the simulation.
-  if (n <= 6) return nodes.map((nd, i) => mk(nd, i, pos[i]!.x, pos[i]!.y))
-
-  const idx = new Map(nodes.map((nd, i) => [nd.service_name, i]))
-  const links: [number, number][] = []
-  for (const e of graphEdges.value) {
-    const a = idx.get(e.source), b = idx.get(e.target)
-    if (a != null && b != null && a !== b) links.push([a, b])
-  }
-  const ideal = Math.max(maxRad * 3.4, Math.min(W, H) / Math.max(1.7, Math.sqrt(n)))
-  const kRep = ideal * ideal * 1.35
-  const iters = 360
-  for (let it = 0; it < iters; it++) {
-    const cool = 1 - it / iters
-    const fx = new Array(n).fill(0), fy = new Array(n).fill(0)
-    for (let i = 0; i < n; i++) {
-      for (let j = i + 1; j < n; j++) {
-        let dx = pos[i]!.x - pos[j]!.x, dy = pos[i]!.y - pos[j]!.y
-        let d2 = dx * dx + dy * dy || 0.01
-        const d = Math.sqrt(d2)
-        let f = kRep / d2
-        const minDist = rad[i]! + rad[j]! + 40
-        if (d < minDist) f += (minDist - d) * 0.9 // collision: push apart hard
-        const ux = dx / d, uy = dy / d
-        fx[i] += ux * f; fy[i] += uy * f; fx[j] -= ux * f; fy[j] -= uy * f
-      }
-    }
-    for (const [a, b] of links) {
-      const dx = pos[b]!.x - pos[a]!.x, dy = pos[b]!.y - pos[a]!.y
-      const d = Math.sqrt(dx * dx + dy * dy) || 0.01
-      const f = (d - ideal) * 0.05
-      const ux = dx / d, uy = dy / d
-      fx[a] += ux * f; fy[a] += uy * f; fx[b] -= ux * f; fy[b] -= uy * f
-    }
-    const maxStep = ideal * 0.5 * cool + 1
-    for (let i = 0; i < n; i++) {
-      fx[i] += (cx - pos[i]!.x) * 0.006
-      fy[i] += (cy - pos[i]!.y) * 0.006
-      let dx = fx[i], dy = fy[i]
-      const mag = Math.sqrt(dx * dx + dy * dy)
-      if (mag > maxStep) { dx = (dx / mag) * maxStep; dy = (dy / mag) * maxStep }
-      const hw = dims[i]!.w / 2 + 6, hh = dims[i]!.h / 2 + 6
-      pos[i]!.x = Math.max(hw, Math.min(W - hw, pos[i]!.x + dx))
-      pos[i]!.y = Math.max(hh, Math.min(H - hh, pos[i]!.y + dy))
-    }
-  }
-  return nodes.map((nd, i) => mk(nd, i, pos[i]!.x, pos[i]!.y))
-})
-
-function nodeBox(name: string): LayoutNode | null {
-  return layoutNodes.value.find((n) => n.service_name === name) ?? null
-}
-
-// Clip a ray leaving a card centre to the card's rectangular border.
-function clipToRect(cx: number, cy: number, hw: number, hh: number, ux: number, uy: number): { x: number; y: number } {
-  const tx = ux !== 0 ? hw / Math.abs(ux) : Infinity
-  const ty = uy !== 0 ? hh / Math.abs(uy) : Infinity
-  const t = Math.min(tx, ty)
-  return { x: cx + ux * t, y: cy + uy * t }
-}
-
-function edgePath(edge: GraphEdge): string {
-  const s = nodeBox(edge.source)
-  const t = nodeBox(edge.target)
-  if (!s || !t) return ''
-  const dx = t.x - s.x
-  const dy = t.y - s.y
-  const dist = Math.sqrt(dx * dx + dy * dy)
-  if (dist === 0) return ''
-  const ux = dx / dist, uy = dy / dist
-  const a = clipToRect(s.x, s.y, s.w / 2 + 2, s.h / 2 + 2, ux, uy)
-  const b = clipToRect(t.x, t.y, t.w / 2 + 4, t.h / 2 + 4, -ux, -uy)
-  const bend = dense.value ? 0.05 : 0.12 // straighter edges when the map is busy
-  const cx = (a.x + b.x) / 2 - (b.y - a.y) * bend
-  const cy = (a.y + b.y) / 2 + (b.x - a.x) * bend
-  return `M ${a.x} ${a.y} Q ${cx} ${cy} ${b.x} ${b.y}`
-}
-
-function edgeWidth(edge: GraphEdge): number {
-  const maxReq = Math.max(...graphEdges.value.map((e) => e.request_count), 1)
-  const base = dense.value ? 0.75 : 1.5
-  const span = dense.value ? 2.5 : 4
-  return base + (edge.request_count / maxReq) * span
-}
-
-function nodeErrorRate(n: GraphNode): number {
-  return n.request_count > 0 ? n.error_count / n.request_count : 0
-}
-
-// Connecting lines are colored by the health of the calls they carry:
-// green when healthy, amber (yellow) when degraded, red when unhealthy.
-function edgeColor(edge: GraphEdge): string {
-  const rate = edge.request_count > 0 ? edge.error_count / edge.request_count : 0
-  if (rate > 0.1) return 'var(--error)'
-  if (rate > 0.01) return 'var(--amber)'
-  return 'var(--ok)'
-}
-
-function edgeLabelPos(edge: GraphEdge): { x: number; y: number } | null {
-  const s = nodeBox(edge.source)
-  const t = nodeBox(edge.target)
-  if (!s || !t) return null
-  const dx = t.x - s.x
-  const dy = t.y - s.y
-  return { x: (s.x + t.x) / 2 - dy * 0.075, y: (s.y + t.y) / 2 + dx * 0.075 }
-}
-
-// ── Service-card helpers ──
-function healthClass(n: GraphNode): string {
-  const r = nodeErrorRate(n)
-  return r > 0.1 ? 'h-bad' : r > 0.01 ? 'h-warn' : 'h-ok'
-}
-function reqPerSec(n: GraphNode): string {
-  const rps = n.request_count / Math.max(1, graphMinutes.value * 60)
-  return rps >= 10 ? rps.toFixed(0) : rps >= 1 ? rps.toFixed(1) : rps.toFixed(2)
-}
-function errPct(n: GraphNode): string {
-  const r = nodeErrorRate(n) * 100
-  return r >= 10 ? r.toFixed(0) : r.toFixed(1)
-}
-
-// ── Pan / zoom canvas ──
-// The whole graph (edges + cards) lives in one <g> that we translate + scale.
-// Scroll zooms toward the cursor; drag pans. Content outside the SVG box is clipped.
-const svgEl = ref<SVGSVGElement | null>(null)
-const zoom = ref(1)
-const pan = ref({ x: 0, y: 0 })
-const graphTransform = computed(() => `translate(${pan.value.x} ${pan.value.y}) scale(${zoom.value})`)
-let panning = false
-let panMoved = false
-let lastVB = { x: 0, y: 0 }
-const ZOOM_MIN = 0.3, ZOOM_MAX = 4
-
-// Map a screen point (mouse) into the SVG's viewBox coordinate space.
-function toViewBox(e: { clientX: number; clientY: number }): { x: number; y: number } {
-  const svg = svgEl.value
-  const ctm = svg?.getScreenCTM()
-  if (!svg || !ctm) return { x: 0, y: 0 }
-  const pt = svg.createSVGPoint()
-  pt.x = e.clientX; pt.y = e.clientY
-  const loc = pt.matrixTransform(ctm.inverse())
-  return { x: loc.x, y: loc.y }
-}
-// Re-anchor pan so the content point under `loc` stays put while zoom changes.
-function applyZoom(nz: number, loc: { x: number; y: number }) {
-  const z = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, nz))
-  const cx = (loc.x - pan.value.x) / zoom.value
-  const cy = (loc.y - pan.value.y) / zoom.value
-  pan.value = { x: loc.x - z * cx, y: loc.y - z * cy }
-  zoom.value = z
-}
-function onWheel(e: WheelEvent) {
-  e.preventDefault()
-  applyZoom(zoom.value * (e.deltaY < 0 ? 1.12 : 1 / 1.12), toViewBox(e))
-}
-function onPointerDown(e: PointerEvent) {
-  panning = true; panMoved = false
-  lastVB = toViewBox(e)
-}
-function onPointerMove(e: PointerEvent) {
-  if (!panning) return
-  const cur = toViewBox(e)
-  const dx = cur.x - lastVB.x, dy = cur.y - lastVB.y
-  if (Math.abs(dx) > 1 || Math.abs(dy) > 1) panMoved = true
-  pan.value = { x: pan.value.x + dx, y: pan.value.y + dy }
-  lastVB = cur
-}
-function onPointerUp() {
-  panning = false
-}
-function zoomButton(k: number) {
-  applyZoom(zoom.value * k, { x: SVG_W.value / 2, y: SVG_H.value / 2 })
-}
-function resetView() { zoom.value = 1; pan.value = { x: 0, y: 0 } }
-// Navigate to the service only on a click, not at the end of a drag-pan.
-function onCardClick(name: string) {
-  if (!panMoved) openService({ service_name: name })
-}
 
 // ═══ Funnels tab ═══
 
@@ -689,8 +476,14 @@ function sfBarColor(p: number) {
 
     <!-- Graph View -->
     <template v-if="apmEnabled && viewMode === 'graph'">
+      <p v-if="graphError && graphNodes.length" class="graph-notice" role="alert">Refresh failed. Showing the last successful service map.</p>
+      <p v-else-if="graphMinutes > 10080" class="graph-notice" role="status">Service maps cover up to the last 7 days.</p>
       <EmptyState v-if="graphLoading && graphNodes.length === 0" class="card" title="Loading service map" description="Building dependencies from recent traces." icon="◌" tone="loading" />
 
+      <EmptyState
+        v-else-if="graphError && !graphNodes.length" class="card" tone="error"
+        title="Could not load the service map" description="Use Refresh to try again."
+      />
       <EmptyState
         v-else-if="graphNodes.length === 0"
         class="card"
@@ -698,55 +491,8 @@ function sfBarColor(p: number) {
         description="Try a wider time range or check that your services are sending traces."
       />
 
-      <div v-else class="graph-container card">
-        <svg ref="svgEl" :viewBox="`0 0 ${SVG_W} ${SVG_H}`" class="graph-svg" :class="{ panning }"
-             :style="{ height: '74vh', maxHeight: 'none' }" preserveAspectRatio="xMidYMid meet"
-             @wheel.prevent="onWheel" @pointerdown="onPointerDown" @pointermove="onPointerMove"
-             @pointerup="onPointerUp" @pointerleave="onPointerUp">
-          <defs>
-            <!-- context-stroke makes each arrowhead inherit its line's color (green/amber/red). -->
-            <marker id="arrowhead" viewBox="0 0 7 6" markerUnits="userSpaceOnUse" :markerWidth="9 / zoom" :markerHeight="8 / zoom" refX="7" refY="3" orient="auto">
-              <polygon points="0 0, 7 3, 0 6" fill="context-stroke" opacity="0.75" />
-            </marker>
-          </defs>
-          <g :transform="graphTransform">
-            <g v-for="edge in graphEdges" :key="`${edge.source}-${edge.target}`">
-              <path :d="edgePath(edge)" fill="none" :stroke="edgeColor(edge)" :stroke-width="edgeWidth(edge)" vector-effect="non-scaling-stroke" :stroke-opacity="dense ? 0.55 : 0.7" marker-end="url(#arrowhead)" />
-              <text v-if="!dense && edgeLabelPos(edge)" :x="edgeLabelPos(edge)!.x" :y="edgeLabelPos(edge)!.y" class="edge-label" text-anchor="middle" dominant-baseline="central">{{ formatCount(edge.request_count) }} req</text>
-            </g>
-            <!-- Service cards: always-on data cards (name + req/s + errors + P50/P95/P99). -->
-            <foreignObject v-for="node in layoutNodes" :key="node.service_name"
-                           :x="node.x - node.w / 2" :y="node.y - node.h / 2" :width="node.w" :height="node.h"
-                           style="overflow: visible">
-              <div xmlns="http://www.w3.org/1999/xhtml" class="svc-fcard" :class="healthClass(node)"
-                   :title="node.service_name" @click="onCardClick(node.service_name)">
-                <div class="svc-fhead">
-                  <span class="svc-fname">{{ node.service_name }}</span>
-                  <span class="svc-fopen">↗</span>
-                </div>
-                <div class="svc-fgrid">
-                  <div class="svc-fcell"><div class="svc-fl">Requests</div><div class="svc-fv">{{ reqPerSec(node) }}/s</div></div>
-                  <div class="svc-fcell"><div class="svc-fl">Errors</div><div class="svc-fv" :class="{ bad: nodeErrorRate(node) > 0.01 }">{{ errPct(node) }}%</div></div>
-                  <div class="svc-fcell"><div class="svc-fl">P50</div><div class="svc-fv">{{ formatMs(node.p50_ms) }}</div></div>
-                  <div class="svc-fcell"><div class="svc-fl">P95</div><div class="svc-fv">{{ formatMs(node.p95_ms) }}</div></div>
-                  <div class="svc-fcell"><div class="svc-fl">P99</div><div class="svc-fv">{{ formatMs(node.p99_ms) }}</div></div>
-                </div>
-              </div>
-            </foreignObject>
-          </g>
-        </svg>
-        <div class="graph-zoom">
-          <button class="gz-btn" title="Zoom in" @click="zoomButton(1.2)">+</button>
-          <button class="gz-btn" title="Zoom out" @click="zoomButton(1 / 1.2)">−</button>
-          <button class="gz-btn gz-reset" title="Reset view" @click="resetView">⤢</button>
-        </div>
-        <div class="graph-legend">
-          <div class="legend-item"><span class="legend-dot" style="background: var(--ok)"></span><span>Healthy (&lt;1%)</span></div>
-          <div class="legend-item"><span class="legend-dot" style="background: var(--amber)"></span><span>Degraded (1-10%)</span></div>
-          <div class="legend-item"><span class="legend-dot" style="background: var(--error)"></span><span>Unhealthy (&gt;10%)</span></div>
-          <div class="legend-item text-muted" style="margin-left: auto; font-size: 10px">Line thickness = traffic volume · scroll to zoom · drag to pan</div>
-        </div>
-      </div>
+      <ServiceMap v-else :nodes="graphNodes" :edges="graphEdges" :minutes="graphSnapshotMinutes"
+        @open="openService({ service_name: $event })" />
     </template>
 
     <!-- Funnels View -->
