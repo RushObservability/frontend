@@ -35,7 +35,7 @@ watch([() => props.funnel.id, minutes, refresh, canWrite], async ([id, range], _
 
 const first = computed(() => result.value?.steps[0]?.count ?? 0)
 const last = computed(() => result.value?.steps.at(-1)?.count ?? 0)
-// Steps count distinct traces independently, so volume can rise or start at zero.
+// Older query-api versions return independent counts and omit the ordered flag.
 const rows = computed(() => props.funnel.steps.map((step, i) => {
   const count = result.value?.steps[i]?.count
   const previous = result.value?.steps[i - 1]?.count
@@ -96,13 +96,14 @@ function filters(step: FunnelStep) {
       <template #action><button class="retry" @click="refresh++">Retry</button></template>
     </EmptyState>
     <EmptyState v-else-if="!result" compact tone="loading" title="Counting matching traces" />
-    <p v-else-if="!peak" class="notice" role="status">No traces matched these steps. Try a longer time range or check the filters.</p>
+    <p v-else-if="!peak" class="notice" role="status">{{ result.ordered ? 'No traces matched step 1.' : 'No traces matched these steps.' }} Try a longer time range or check the filters.</p>
     <div v-else class="summary" role="status">
       <div class="comparison">
         <strong>{{ percent(last, first) }}</strong>
         <div>
-          <h3>Final vs. first step</h3>
-          <p v-if="first">{{ first.toLocaleString() }} → {{ last.toLocaleString() }} traces</p>
+          <h3>{{ result.ordered ? 'Conversion rate' : 'Final vs. first step' }}</h3>
+          <p v-if="result.ordered">{{ last.toLocaleString() }} of {{ first.toLocaleString() }} traces completed</p>
+          <p v-else-if="first">{{ first.toLocaleString() }} → {{ last.toLocaleString() }} traces</p>
           <p v-else>No traces matched step 1</p>
         </div>
       </div>
@@ -126,7 +127,7 @@ function filters(step: FunnelStep) {
         <tr>
           <th scope="col">Step</th>
           <template v-if="result">
-            <th scope="col">Matching traces</th>
+            <th scope="col">{{ result.ordered ? 'Traces reaching step' : 'Matching traces' }}</th>
             <th scope="col">% of step 1</th>
             <th scope="col">Vs. previous step</th>
           </template>
@@ -165,7 +166,8 @@ function filters(step: FunnelStep) {
     </DataTable>
     <footer v-if="result">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></svg>
-      Each step counts distinct traces independently. A trace can match a later step without matching an earlier one.
+      <span v-if="result.ordered">Each trace counts once per step, in order. Steps use span start times. HTTP status filters use span end times.</span>
+      <span v-else>Each step counts distinct traces independently. A trace can match a later step without matching an earlier one.</span>
     </footer>
   </section>
 </template>
