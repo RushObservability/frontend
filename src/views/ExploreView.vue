@@ -939,7 +939,7 @@ function clearDurationSlider() {
   search()
 }
 
-function clearQuickFilters() {
+function resetQuickFilters() {
   quickService.value = ''
   quickMethod.value = ''
   quickStatusRange.value = ''
@@ -947,6 +947,10 @@ function clearQuickFilters() {
   quickDuration.value = ''
   durationSliderMin.value = 0
   durationSliderMax.value = 0
+}
+
+function clearQuickFilters() {
+  resetQuickFilters()
   search()
 }
 
@@ -1146,7 +1150,7 @@ function applyExploreSummaryResponse(response: ExploreSearchResponse, isLogs: bo
 
 }
 
-function parseSearch() {
+const parsedSearch = computed(() => {
   const input = searchInput.value.trim()
   const newFilters: Filter[] = []
   const textParts: string[] = []
@@ -1171,11 +1175,11 @@ function parseSearch() {
       }
     }
   }
-  filters.value = newFilters
-  searchText.value = textParts.join(' ')
-}
+  return { filters: newFilters, search: textParts.join(' ') }
+})
 
-function getActiveFilters(): Filter[] {
+// The save control follows edits without submitting the search or changing the results.
+const draftFilters = computed(() => {
   let base: Filter[]
   if (showQueryBuilder.value) {
     base = builderFilters.value
@@ -1185,8 +1189,7 @@ function getActiveFilters(): Filter[] {
         return { field: f.field, op: f.op, value: isNaN(numVal) ? f.value : numVal }
       })
   } else {
-    parseSearch()
-    base = filters.value
+    base = parsedSearch.value.filters
   }
   const all = [...base, ...getQuickFilters()]
   const tag = serviceTagScope.value
@@ -1197,6 +1200,14 @@ function getActiveFilters(): Filter[] {
     all.push({ field: 'parent_span_id', op: '=', value: '' })
   }
   return all
+})
+
+function getActiveFilters(): Filter[] {
+  if (!showQueryBuilder.value) {
+    filters.value = parsedSearch.value.filters
+    searchText.value = parsedSearch.value.search
+  }
+  return [...draftFilters.value]
 }
 
 // "Traces only" lists root spans. When none match, count the same search in span
@@ -1433,9 +1444,16 @@ const savedQueriesRef = ref<InstanceType<typeof SavedQueries> | null>(null)
 /** Put a saved query's state into the search bar and controls without searching. */
 function applySavedQuery(query: SavedQuery) {
   savedQueryError.value = ''
-  // Restore filters into the search bar (text-mode filter syntax: field=value).
+  // Saved filters already include quick filters and the implicit root-span filter.
+  resetQuickFilters()
+  const isRoot = (f: QueryFilter) => f.field === 'parent_span_id' && f.op === '=' && f.value === ''
+  if (query.viewMode === 'spans') tracesOnly.value = query.filters.some(isRoot)
   const filterText = query.filters
-    .map(f => `${f.field}${f.op}${f.value}`)
+    .filter(f => query.viewMode !== 'spans' || !isRoot(f))
+    .map(({ field, op, value }) => {
+      const quote = !value || /[\s"'\\]/.test(value) || String(filterValue(value)) !== value
+      return field + op + (quote ? JSON.stringify(value) : value)
+    })
     .join(' ')
   searchInput.value = [filterText, query.search ?? ''].filter(Boolean).join(' ')
   groupByField.value = query.groupBy
@@ -1463,7 +1481,7 @@ async function restoreSavedQueryLink() {
     const query = fromApiSavedQuery(await api.getSavedQuery(id))
     applySavedQuery(query)
     if (query.viewMode === 'logs') viewMode.value = 'logs'
-    else if (query.viewMode === 'spans') { viewMode.value = 'spans'; tracesOnly.value = false }
+    else if (query.viewMode === 'spans') viewMode.value = 'spans'
   } catch {
     savedQueryError.value = 'This saved query does not exist in the current tenant, or it is not shared with you.'
   }
@@ -2995,9 +3013,9 @@ function addExcludeFilter(field: string, value: string | number) {
   search()
 }
 
-// Adapt the active (text-parsed) filters into QueryFilter shape for SavedQueries.
+// Server-only scopes are never part of a saved query.
 const savedQueryFilters = computed<QueryFilter[]>(() =>
-  filters.value.filter(f => f.field !== ALERT_SCOPE_FIELD && f.field !== SERVICE_TAG_FIELD).map((f, i) => ({
+  draftFilters.value.filter(f => f.field !== ALERT_SCOPE_FIELD && f.field !== SERVICE_TAG_FIELD).map((f, i) => ({
     id: `f-${i}`,
     field: f.field,
     op: f.op,
@@ -3998,20 +4016,21 @@ watch([() => route.query.mode, () => route.query.log_view], ([mode, id]) => {
           <TimePicker v-model="selectedPreset" v-model:custom-range="customRange" />
         </template>
         <template #saved>
-          <AddToNotebookButton v-if="!alertScope && !serviceTagScope" :build="notebookDraft" />
+          <AddToNotebookButton v-if="!alertScope && !serviceTagScope" icon-only :build="notebookDraft" />
           <SavedQueries
             v-if="!alertScope"
             ref="savedQueriesRef"
             :current-filters="savedQueryFilters"
             :current-group-by="groupByField"
             :current-time-preset="selectedPreset"
-            :current-search="searchText"
+            :current-search="showQueryBuilder ? searchText : parsedSearch.search"
             :current-view-mode="viewMode"
             @load="loadSavedQuery"
           />
         </template>
         <template #history>
           <QueryHistory
+            icon-only
             :entries="exploreHistory ?? []"
             @load="loadHistoryEntry"
             @remove="removeHistory"

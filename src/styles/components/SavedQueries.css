@@ -1,31 +1,4 @@
-.sq { display: inline-flex; align-items: center; gap: 8px; }
-
-/* Matches .explore-toolbar-button in ExploreSearchToolbar.vue */
-.sq-button {
-  display: inline-flex;
-  min-height: 30px;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 0 10px;
-  color: var(--text-secondary);
-  background: var(--bg-raised);
-  border: 1px solid var(--border-subtle);
-  border-radius: 5px;
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.sq-button:hover { color: var(--accent); border-color: var(--accent-muted); }
-.sq-button-done { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 55%, transparent); }
-
-.sq-count {
-  font-size: 10px;
-  background: var(--amber-dim);
-  color: var(--amber);
-  padding: 0 4px;
-  border-radius: 2px;
-}
+.sq { display: inline-flex; }
 
 /* ── Drawer ── */
 .sq-drawer { display: flex; flex-direction: column; height: 100%; min-height: 0; }

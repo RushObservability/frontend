@@ -18,7 +18,7 @@ const emit = defineEmits<{
   load: [query: SavedQuery]
 }>()
 
-const { queries, groups, error, serverMode, canShare, save, update, remove, groupName, isOwner, canModify } = useSavedQueries()
+const { queries, groups, loading, error, serverMode, canShare, save, update, remove, groupName, isOwner, canModify } = useSavedQueries()
 const { activeTenant } = useTenant()
 
 // One drawer with two views: the saved query list, and the save/edit form.
@@ -33,10 +33,8 @@ const formError = ref('')
 const filterText = ref('')
 const confirmingDelete = ref<string | null>(null)
 const copiedId = ref<string | null>(null)
-const justSaved = ref(false)
 const listEl = ref<HTMLElement | null>(null)
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
-let savedTimer: ReturnType<typeof setTimeout> | null = null
 
 const current = computed<SavedQueryDraft>(() => ({
   name: '',
@@ -46,6 +44,25 @@ const current = computed<SavedQueryDraft>(() => ({
   search: props.currentSearch || undefined,
   viewMode: props.currentViewMode,
 }))
+
+// IDs are local to the editor. Compare the values that running a saved query restores.
+const savedMatch = computed(() => {
+  const draft = current.value
+  return queries.value.find(q =>
+    (!q.viewMode || q.viewMode === draft.viewMode)
+    && (!q.timePreset || q.timePreset === draft.timePreset)
+    && (q.search || '') === (draft.search || '')
+    && q.groupBy === draft.groupBy
+    && q.filters.length === draft.filters.length
+    && q.filters.every((filter, i) => {
+      const other = draft.filters[i]!
+      return filter.field === other.field && filter.op === other.op && filter.value === other.value
+    }),
+  )
+})
+const saveLabel = computed(() => savedMatch.value
+  ? `Saved as “${savedMatch.value.name}”. Open saved queries`
+  : 'Save or open a query (S to save)')
 
 const drawerLabel = computed(() => view.value === 'list' ? 'Saved queries' : editing.value ? 'Edit saved query' : 'Save query')
 
@@ -116,9 +133,6 @@ async function handleSubmit(form: SaveQueryFormValue) {
     backToList()
   } else {
     drawerOpen.value = false
-    justSaved.value = true
-    if (savedTimer) clearTimeout(savedTimer)
-    savedTimer = setTimeout(() => { justSaved.value = false }, 1800)
   }
 }
 
@@ -151,12 +165,12 @@ defineExpose({ openSave, openList })
 
 <template>
   <div class="sq">
-    <button type="button" class="sq-button" :class="{ 'sq-button-done': justSaved }" title="Save the current query (s)" @click="openSave">
-      <span aria-hidden="true">{{ justSaved ? '✓' : '☆' }}</span>{{ justSaved ? 'Saved' : 'Save' }}
-    </button>
-    <button type="button" class="sq-button" :aria-expanded="drawerOpen && view === 'list'" @click="openList">
-      <span aria-hidden="true">&#9733;</span>Saved
-      <span v-if="queries.length" class="sq-count mono">{{ queries.length }}</span>
+    <button type="button" class="query-action" :class="{ saved: savedMatch }"
+      :title="saveLabel" :aria-label="saveLabel" aria-haspopup="dialog" :aria-expanded="drawerOpen"
+      @click="queries.length || loading || error ? openList() : openSave()">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="m12 2 3.1 6.4 7 1-5.1 5 .1.6 1.1 6.3-6.2-3.3-6.2 3.3L7 14.4l-5.1-5 7-1Z"/>
+      </svg>
     </button>
 
     <DetailDrawer :open="drawerOpen" :label="drawerLabel" size="medium" @close="closeDrawer">
@@ -227,6 +241,7 @@ defineExpose({ openSave, openList })
                       :class="q.viewMode === 'logs' ? 'sq-kind-logs' : 'sq-kind-apm'"
                     >{{ q.viewMode === 'logs' ? 'Logs' : 'APM' }}</span>
                     {{ q.name }}
+                    <span v-if="q === savedMatch" class="sq-badge">Current</span>
                     <span v-if="q.visibility === 'group'" class="sq-badge">{{ groupName(q.groupId) }}</span>
                   </span>
                   <span v-if="q.description" class="sq-item-desc">{{ q.description }}</span>
