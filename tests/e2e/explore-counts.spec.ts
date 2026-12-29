@@ -3,7 +3,7 @@ import { queryUrl, queryBody, queryReply } from './query-contract'
 import type { CountBucket, LogRecord, TraceResponse } from '../../src/types'
 
 async function stubExplore(page: Page, firstLog?: Partial<LogRecord>) {
-  const state = { latency: [] as Record<string, any>[], total: 410_936, kind: 'exact', summaryFails: false, searches: [] as Record<string, any>[], trace: null as TraceResponse | null, histogram: null as CountBucket[] | null }
+  const state = { metrics: null as Record<string, unknown>[] | null, latency: [] as Record<string, any>[], total: 410_936, kind: 'exact', summaryFails: false, searches: [] as Record<string, any>[], trace: null as TraceResponse | null, histogram: null as CountBucket[] | null }
   await page.route('**/api/v1/**', async route => {
     const path = queryUrl(route.request()).pathname
     let body: unknown = { views: [], services: [], buckets: [], keys: [], groups: [], values: [] }
@@ -11,7 +11,10 @@ async function stubExplore(page: Page, firstLog?: Partial<LogRecord>) {
     if (path === '/api/v1/tenants') body = { tenants: [{ id: 'default', name: 'default', enabled: true }] }
     if (path === '/api/v1/logs/context') body = { rows: [] }
     if (path.startsWith('/api/v1/traces/') && state.trace) body = state.trace
-    if (path === '/api/v1/query/timeseries') state.latency.push(queryBody(route.request()))
+    if (path === '/api/v1/query/timeseries') {
+      state.latency.push(queryBody(route.request()))
+      if (state.metrics) body = { buckets: state.metrics }
+    }
     if (path === '/api/v1/explore/search') {
       const query = queryBody(route.request())
       state.searches.push(query)
@@ -170,14 +173,15 @@ for (const mode of ['traces', 'logs']) {
     const fullBars = page.locator('.tw-bar')
     await expect(fullBars).toHaveCount(6)
     expect(await fullBars.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backgroundColor))).toEqual(inlineColors)
-    const waterfall = page.locator('.waterfall-panel .tw')
+    const waterfall = page.getByRole('main').locator('.tw')
     const overview = waterfall.getByRole('img', { name: 'Whole trace overview' })
-    await expect(overview).toBeVisible()
+    await expect(overview).toHaveCount(0)
     await waterfall.getByRole('row').filter({ hasText: 'GET /work/1' }).click()
-    await waterfall.getByRole('button', { name: 'Focus selected span' }).click()
+    await waterfall.getByRole('button', { name: 'Focus span' }).click()
+    await expect(overview).toBeVisible()
     await expect(overview.locator('.tw-overview-range')).toBeVisible()
     await expect(waterfall.locator('.tw-readout')).toContainText('hidden')
-    await waterfall.getByRole('button', { name: 'Full trace', exact: true }).click()
+    await waterfall.getByRole('button', { name: 'Reset zoom' }).click()
     await expect(fullBars).toHaveCount(6)
   })
 }
@@ -581,6 +585,8 @@ test('Explore only offers enabled defaults and keeps the saved preference when i
   await page.goto('/')
   await menu.click()
   await expect(picker.locator('option')).toHaveText(['Global (APM)', 'APM', 'Logs'])
+  // Finish the current APM search before counting requests from the logs-only page.
+  await expect(page.locator('.et-row .et-col-time').first()).toBeVisible()
   signals.apm = false
   state.searches.length = 0
   await page.goto('/')
@@ -628,4 +634,279 @@ test('a viewer inherits the global Explore default, can pin APM and can return t
   await page.keyboard.press('Escape')
   await expect(menu).toBeFocused()
   await expect(picker).toHaveCount(0)
+})
+
+function articleTrace(): TraceResponse {
+  const root = {
+    service_name: 'gateway', service_version: '', span_id: 'span-0', parent_span_id: '',
+    timestamp: '2026-12-29 02:49:06.181000000', http_method: 'DELETE', http_path: '/articles/:id',
+    http_status_code: 403, duration_ns: 5_700_000, status: 'ERROR',
+    attributes: { 'user.id': 'u-002', 'article.id': 'c79a3d9a-8419-4fbb-aca6-89451565150d', 'gateway.route': 'delete_article' },
+    events: [{ timestamp: '2026-12-29 02:49:06.186000000', name: 'log', attributes: {
+      'log.level': 'warn', 'log.message': '[gateway] user=u-002 role=editor tried to delete article=c79a3d9a-8419-4fbb-aca6-89451565150d',
+    } }],
+  }
+  const children = [23, 14, 5200, 1, 28, 17].map((us, i) => ({
+    ...root, span_id: 'child-' + i, parent_span_id: root.span_id,
+    timestamp: '2026-12-29 02:49:06.' + [181005, 181037, 181070, 186285, 186301, 186342][i] + '000',
+    http_method: '', http_path: i === 2 ? 'auth.check' : i === 3 ? '/articles/:id' : '/',
+    http_status_code: 0, duration_ns: us * 1000, status: 'OK',
+    attributes: { policy: 'article editors' }, events: [], children: [],
+  }))
+  return { trace_id: 'trace-0', duration_ns: root.duration_ns, span_count: 7, services: ['gateway'], spans: [{ ...root, children }] }
+}
+
+test('trace inspector connects an error, its event and the longest child without leaving the waterfall', async ({ page }, testInfo) => {
+  const state = await stubExplore(page)
+  state.trace = articleTrace()
+  await page.setViewportSize({ width: 1640, height: 1024 })
+  await page.goto('/?mode=traces')
+  await page.locator('.et-row .et-col-time').first().click()
+  const dialog = page.getByRole('dialog', { name: 'Span details' })
+  await expect(dialog.getByRole('heading', { name: /DELETE.*articles/ })).toBeVisible()
+  await expect(dialog.getByText(/role=editor/)).toBeVisible()
+  await expect(dialog.getByRole('link', { name: 'Full trace' })).toHaveAttribute('href', '/trace/trace-0')
+  await expect(dialog.getByText('Longest child').locator('..')).toContainText('91.2% of trace')
+  await dialog.screenshot({ path: testInfo.outputPath('trace.png'), animations: 'disabled' })
+  await dialog.getByRole('button', { name: 'View event' }).click()
+  await dialog.getByText('Event attributes').click()
+  await expect(dialog.locator('pre')).toContainText('log.level')
+  await dialog.getByRole('button', { name: 'Span details', exact: true }).click()
+  await dialog.getByRole('button', { name: /auth.check/ }).click()
+  await expect(dialog.getByRole('row', { selected: true })).toContainText('auth.check')
+  await expect(dialog.getByText(/% of trace/)).toContainText('91.2%')
+  await dialog.getByRole('button', { name: 'Focus span' }).click()
+  await expect(dialog.getByRole('button', { name: 'Reset zoom' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Reset zoom' }).click()
+  await dialog.getByRole('button', { name: '1 error' }).click()
+  await expect(dialog.getByRole('row', { selected: true })).toContainText('DELETE')
+  await dialog.getByRole('button', { name: 'Collapse all' }).click()
+  const find = dialog.getByRole('searchbox', { name: /Find a span/ })
+  await find.fill('auth.check')
+  await find.press('Enter')
+  await expect(dialog.getByRole('row', { selected: true })).toContainText('auth.check')
+  await find.clear()
+  await dialog.getByRole('button', { name: /Attributes 1/ }).click()
+  await dialog.getByRole('searchbox', { name: 'Search span attributes' }).fill('editors')
+  await expect(dialog.getByText('article editors', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Back to original' }).click()
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
+  await dialog.screenshot({ path: testInfo.outputPath('trace-dark.png'), animations: 'disabled' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await dialog.screenshot({ path: testInfo.outputPath('trace-mobile.png'), animations: 'disabled' })
+  expect(await dialog.locator('.detail-panel-inner').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+})
+
+test('trace inspector loads metrics only on demand and follows the selected service', async ({ page }, testInfo) => {
+  const state = await stubExplore(page)
+  state.trace = articleTrace()
+  state.trace.spans[0]!.children[2]!.service_name = 'auth'
+  state.trace.services.push('auth')
+  state.metrics = Array.from({ length: 30 }, (_, i) => ({
+    bucket: new Date(Date.UTC(2026, 11, 29, 2, 34 + i)).toISOString(),
+    count: 10 + i, error_count: i === 15 ? 4 : 0, avg_duration_ms: 5, p50_ms: 3, p95_ms: 8 + i % 7, p99_ms: 15 + i % 9,
+  }))
+  await page.goto('/?mode=spans')
+  await page.locator('.et-row .et-col-time').first().click()
+  const dialog = page.getByRole('dialog', { name: 'Span details' })
+  await expect(dialog.getByRole('treegrid')).toBeVisible()
+  const calls = () => state.latency.flatMap(q => q.filters?.filter((f: any) => f.field === 'service_name').map((f: any) => f.value) ?? [])
+  expect(calls()).toEqual([])
+  await dialog.getByRole('button', { name: 'Metrics' }).click()
+  await expect(dialog.getByText('735')).toBeVisible()
+  await dialog.getByRole('row', { name: /auth.check/ }).click()
+  await expect.poll(calls).toEqual(['gateway', 'auth'])
+  await expect(dialog.getByText('735')).toBeVisible()
+  await dialog.getByRole('region', { name: 'Service metrics' }).screenshot({ path: testInfo.outputPath('metrics.png') })
+  await dialog.getByRole('button', { name: 'Context' }).click()
+  await expect(dialog.getByRole('heading', { name: 'auth', exact: true })).toBeVisible()
+})
+
+test('trace inspector recovers a failed trace, copies IDs and filters by a complete attribute value', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const state = await stubExplore(page)
+  state.trace = articleTrace()
+  await page.route('**/api/v1/traces/trace-0', route => route.fulfill({ status: 404, json: { error: 'Trace not found' } }), { times: 1 })
+  await page.goto('/?mode=spans')
+  await page.locator('.et-row .et-col-time').first().click()
+  const dialog = page.getByRole('dialog', { name: 'Span details' })
+  await expect(dialog.getByRole('status')).toContainText('waterfall is unavailable')
+  await expect(dialog.getByRole('button', { name: 'Copy span ID' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Retry' }).click()
+  await dialog.getByRole('row', { name: /auth.check/ }).click()
+  await dialog.getByRole('button', { name: 'Copy span ID' }).click()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('child-2')
+  await dialog.getByRole('button', { name: /Attributes 1/ }).click()
+  await dialog.getByRole('button', { name: 'Filter by policy' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect.poll(() => state.searches.at(-1)?.filters).toContainEqual({ field: 'attributes.policy', op: '=', value: 'article editors' })
+})
+
+test('trace inspector reveals off-screen spans on deep links and flags partial traces', async ({ page }) => {
+  const state = await stubExplore(page)
+  const trace = articleTrace()
+  const root = trace.spans[0]!
+  root.parent_span_id = '0000000000000000'
+  root.children = Array.from({ length: 500 }, (_, i) => ({
+    ...root.children[0]!, span_id: 'job-' + i, http_path: '/', span_name: 'process.' + i, status: i === 400 ? 'ERROR' : 'OK',
+  }))
+  root.children[1]!.children = [{ ...root.children[0]!, parent_span_id: 'job-1', span_id: 'nested', span_name: 'nested' }]
+  state.trace = { ...trace, span_count: 502, truncated: true }
+  await page.goto('/?mode=spans&trace=trace-0&span=job-499')
+  const dialog = page.getByRole('dialog', { name: 'Span details' })
+  const current = dialog.getByRole('row', { selected: true })
+  await expect(dialog.getByRole('status')).toContainText('Partial trace')
+  await expect(current).toContainText('process.499')
+  await expect(current).toBeInViewport()
+  expect(await dialog.getByRole('row').count()).toBeLessThan(80)
+  await dialog.getByRole('button', { name: '2 errors' }).click()
+  await expect(current).toContainText('DELETE')
+  await expect(dialog.getByText('Root span')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Collapse all' }).click()
+  await dialog.getByRole('button', { name: '2 errors' }).click()
+  await expect(current).toContainText('process.400')
+  await expect(dialog.getByRole('button', { name: 'Expand all' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Back to original' }).click()
+  await expect(current).toContainText('process.499')
+  await expect(page).toHaveURL(/span=job-499/)
+})
+
+test('trace inspector ignores a late response after switching traces', async ({ page }) => {
+  const state = await stubExplore(page)
+  const next = articleTrace()
+  next.trace_id = 'trace-1'
+  Object.assign(next.spans[0]!, {
+    span_id: 'span-1', http_method: 'GET', http_path: '/health', http_status_code: 200, status: 'OK', children: [], events: [],
+  })
+  state.trace = next
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/v1/traces/trace-0', async route => {
+    await gate
+    await route.fulfill({ json: articleTrace() })
+  })
+  await page.goto('/?mode=spans')
+  const rows = page.locator('.et-row .et-col-time')
+  const dialog = page.getByRole('dialog', { name: 'Span details' })
+  await rows.first().click()
+  await expect(dialog.getByText('Loading waterfall…')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await rows.nth(1).click()
+  await expect(dialog.getByRole('heading', { name: /health/ })).toBeVisible()
+  const late = page.waitForResponse('**/api/v1/traces/trace-0')
+  release()
+  await (await late).finished()
+  await dialog.getByRole('button', { name: /Attributes 3/ }).click()
+  await expect(dialog.getByRole('row', { selected: true })).toContainText('/health')
+  await expect(dialog.getByRole('link', { name: 'Full trace' })).toHaveAttribute('href', '/trace/trace-1')
+})
+
+test('full trace keeps the inspected span and links attributes back to the trace time range', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const state = await stubExplore(page)
+  state.trace = articleTrace()
+  await page.goto('/?mode=traces')
+  await page.locator('.et-row .et-col-time').first().click()
+  const dialog = page.getByRole('dialog', { name: 'Span details' })
+  await dialog.getByRole('row', { name: /auth.check/ }).click()
+  await dialog.getByRole('link', { name: 'Full trace' }).click()
+  await expect(page).toHaveURL(/\/trace\/trace-0\?span=child-2/)
+  const main = page.getByRole('main')
+  await expect(main.getByRole('row', { selected: true })).toContainText('auth.check')
+  await expect(main.getByRole('heading', { level: 1 })).toContainText('/articles/:id')
+  await expect(main.getByRole('link', { name: 'Full trace' })).toHaveCount(0)
+  await main.getByRole('button', { name: 'Copy span ID' }).click()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('child-2')
+  await main.getByRole('button', { name: '1 error' }).click()
+  await expect(page).toHaveURL(/span=span-0/)
+  await main.getByRole('button', { name: 'Back to original' }).click()
+  await expect(main.getByRole('row', { selected: true })).toContainText('auth.check')
+  await main.getByRole('button', { name: 'Attributes 1' }).click()
+  await main.getByRole('button', { name: 'Filter by policy' }).click()
+  await expect.poll(() => state.searches.at(-1)?.filters).toContainEqual({ field: 'attributes.policy', op: '=', value: 'article editors' })
+  expect(new URL(page.url()).searchParams.get('from')).toBe('2026-12-29T02:48:06.181Z')
+})
+
+test('full trace shows the page actions, service context and events at desktop and mobile widths', async ({ page }, testInfo) => {
+  const state = await stubExplore(page)
+  state.trace = articleTrace()
+  state.trace.spans[0]!.children[2]!.service_name = 'auth'
+  state.trace.services.push('auth')
+  await page.route('**/api/v1/features', route => route.fulfill({ json: { rum: true, sre_agent: true } }))
+  await page.route('**/api/v1/rum/trace/trace-0/session', route => route.fulfill({ json: {
+    app_name: 'shop', session_id: 'browser-1', has_replay: true, timestamp: '2026-12-29 02:49:06.181',
+  } }))
+  await page.setViewportSize({ width: 1440, height: 1130 })
+  await page.goto('/trace/trace-0')
+  const main = page.getByRole('main')
+  await expect(main.getByRole('link', { name: 'RUM session replay' })).toHaveAttribute('href', /shop\/sessions\/browser-1\?at=/)
+  await expect(main.getByRole('button', { name: 'Investigate' })).toBeVisible()
+  await expect(main.getByRole('treegrid')).toBeVisible()
+  const service = main.getByRole('row').filter({ hasText: '23µs' }).locator('.tw-svc')
+  expect(await service.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await page.screenshot({ path: testInfo.outputPath('full-trace.png'), animations: 'disabled' })
+  await main.getByRole('button', { name: 'Add to notebook' }).click()
+  await page.getByRole('dialog', { name: 'Add to notebook' }).getByRole('button', { name: 'Cancel' }).click()
+  await main.getByRole('button', { name: 'Context' }).click()
+  await expect(main.getByText('Error in gateway: DELETE /articles/:id returned 403')).toBeVisible()
+  await main.getByRole('button', { name: /Longest span.*auth.check/ }).click()
+  await expect(main.getByRole('row', { selected: true })).toContainText('auth.check')
+  await main.getByRole('button', { name: 'Events 1' }).click()
+  await main.getByRole('button', { name: /gateway.*DELETE/ }).click()
+  await expect(main.getByRole('row', { selected: true })).toContainText('DELETE')
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.screenshot({ path: testInfo.outputPath('full-trace-mobile.png'), animations: 'disabled', fullPage: true })
+  expect(await main.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  await main.getByRole('button', { name: 'Investigate' }).click()
+  await expect(page).toHaveURL(/\/investigate\?/)
+  expect(new URL(page.url()).searchParams.get('ctx')).toContain('Total spans: 7')
+})
+
+test('full trace retries an unavailable trace and handles a missing linked span', async ({ page }) => {
+  const state = await stubExplore(page)
+  state.trace = articleTrace()
+  await page.route('**/api/v1/traces/trace-0', route => route.fulfill({ status: 404, json: { error: 'Trace not found' } }), { times: 1 })
+  await page.goto('/trace/trace-0?span=missing')
+  const main = page.getByRole('main')
+  await main.getByRole('button', { name: 'Retry' }).click()
+  await expect(main.getByText('The requested span is missing from this trace.')).toBeVisible()
+  await expect(main.getByRole('row', { selected: true })).toContainText('DELETE')
+  await main.getByRole('button', { name: 'Metrics' }).click()
+  await expect(main.getByText('No service metrics around this span.')).toBeVisible()
+})
+
+test('full trace expands all spans into the page and navigates distant rows without a nested scrollbar', async ({ page }) => {
+  const state = await stubExplore(page)
+  const trace = articleTrace()
+  const root = trace.spans[0]!
+  root.children = Array.from({ length: 500 }, (_, i) => ({
+    ...root.children[0]!, span_id: 'op-' + i, http_path: 'operation.' + i,
+  }))
+  state.trace = { ...trace, span_count: 501 }
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/trace/trace-0?span=op-498')
+  const grid = page.getByRole('treegrid')
+  const current = grid.getByRole('row', { selected: true })
+  await expect(current).toContainText('operation.498')
+  await expect(current).toBeInViewport()
+  const dimensions = await grid.evaluate(el => ({ height: el.clientHeight, overflow: el.scrollHeight - el.clientHeight }))
+  expect(dimensions.height).toBeGreaterThanOrEqual(501 * 34)
+  expect(dimensions.overflow).toBeLessThanOrEqual(1)
+  expect(await grid.getByRole('row').count()).toBeLessThan(80)
+  await current.press('Home')
+  await expect(grid.getByRole('row', { name: /DELETE/ })).toBeFocused()
+  await expect(grid.getByRole('row', { name: /DELETE/ })).toBeInViewport()
+  await page.keyboard.press('End')
+  const end = grid.getByRole('row', { name: /operation.499/ })
+  await expect(end).toBeFocused()
+  await expect(end).toBeInViewport()
+  await page.keyboard.press('Enter')
+  await expect(current).toContainText('operation.499')
+  await page.mouse.move(500, 380)
+  await page.mouse.wheel(0, -600)
+  await expect.poll(() => grid.evaluate(el => el.scrollTop)).toBe(0)
+  await expect(end).not.toBeInViewport()
 })

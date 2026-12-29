@@ -4,7 +4,8 @@ import { parseSearchComparison } from '../lib/searchComparison'
 import { useRouter, useRoute } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import { apiAvailability } from '../composables/apiAvailability'
-import { relatedProfileLocation } from '../lib/profiles'
+import TraceInspector from '../components/TraceInspector.vue'
+import { collectTraceEvents, indexTrace, type TraceTab } from '../lib/traceInspector'
 import { useFeatures } from '../composables/useFeatures'
 import type { RushEvent, Filter, CountBucket, QueryFilter, GroupResult, SavedQuery, TimeseriesBucket, LatencyHeatmapCell, TraceResponse, LogRecord, BubbleUpResponse, ExploreCountKind, ExploreSearchRequest, ExploreSearchResponse, NotebookCellDraft } from '../types'
 import SavedQueries from '../components/SavedQueries.vue'
@@ -27,7 +28,6 @@ import { searchTokens, searchTokenAt, completionPrefix, filterValue, logSearchFi
 import { DEFAULT_LOG_COLUMNS, logColumnValue, logViewFilters, logViewKey, logViewScope, validateLogColumns, type LogView, type LogViewColumn } from '../lib/logViews'
 import { useAuth } from '../composables/useAuth'
 import TraceWaterfall from '../components/TraceWaterfall.vue'
-import { flattenSpans, parseTraceTimestamp, serviceColor } from '../lib/traceWaterfall'
 import ExploreSearchToolbar from '../components/ExploreSearchToolbar.vue'
 import ExploreResultsState from '../components/ExploreResultsState.vue'
 import QueryDiagnosis from '../components/QueryDiagnosis.vue'
@@ -135,63 +135,37 @@ const loadingMore = ref(false)
 const nextCursor = ref<string | null>(null)
 const paginationHasMore = ref(false)
 const hasMore = computed(() => paginationHasMore.value)
-const expandedRow = ref<number | null>(null)
-const expandedTab = ref<'metrics' | 'attributes' | 'k8s' | 'context' | null>(null)
+// Keep the clicked span stable while live results reorder underneath the drawer.
+const expandedRowData = shallowRef<RushEvent | null>(null)
+const expandedTab = ref<TraceTab>('overview')
 
 // ═══ Keyboard navigation (vim/k9s style) ═══
 const selectedRowIndex = ref(-1)
 const showShortcuts = ref(false)
 let lastGPress = 0
 
-// Lazy-loaded data for active expanded row
-const expandedApm = ref<TimeseriesBucket[] | null>(null)
-const expandedApmLoading = ref(false)
-const expandedApmEventMs = ref(0) // event timestamp in ms, for marker position
-const expandedTrace = ref<TraceResponse | null>(null)
+const expandedTrace = shallowRef<TraceResponse | null>(null)
 const expandedTraceLoading = ref(false)
-const timelineExpandedSpan = ref<string | null>(null)
-// Bumped on every open and close, so a slow trace or APM response for the
-// previous row cannot land in the next row's modal.
+const detailTraceId = ref('')
+const originalSpanId = ref('')
+const selectedSpanId = ref('')
 let detailGeneration = 0
 function resetDetailData() {
   detailGeneration++
-  expandedApm.value = null
-  expandedApmLoading.value = false
   expandedTrace.value = null
   expandedTraceLoading.value = false
+  expandedRowData.value = null
+  expandedTab.value = 'overview'
+  detailTraceId.value = ''
+  selectedSpanId.value = ''
+  originalSpanId.value = ''
+  copiedKey.value = null
 }
 
-const expandedRowData = computed(() => {
-  if (expandedRow.value === null) return null
-  return visibleSpanResults.value[expandedRow.value] || null
-})
-
-// Which span is "active" in the detail modal (defaults to the clicked row's span)
-const selectedSpanId = ref<string | null>(null)
-
-const activeSpanId = computed(() => {
-  return selectedSpanId.value || expandedRowData.value?.span_id || null
-})
-
-// The active SpanNode from the trace (for showing selected span's details)
-const activeSpanNode = computed((): import('../types').SpanNode | null => {
-  const id = activeSpanId.value
-  if (!id || !expandedTrace.value) return null
-  const allSpans = flattenSpans(expandedTrace.value.spans)
-  return allSpans.find(s => s.span_id === id) || null
-})
-
-const relatedProfile = computed(() => {
-  const span = activeSpanNode.value
-  if (span) return relatedProfileLocation(span.service_name, span.timestamp, span.duration_ns)
-  const row = expandedRowData.value
-  return row ? relatedProfileLocation(row.service_name, row.timestamp, row.duration_ns) : null
-})
-
-const expandedTraceSpans = computed(() => {
-  if (!expandedTrace.value) return []
-  return flattenSpans(expandedTrace.value.spans)
-})
+const traceIndex = computed(() => indexTrace(expandedTrace.value))
+const activeSpanId = computed(() => selectedSpanId.value || originalSpanId.value)
+const activeSpanNode = computed(() => traceIndex.value.byId.get(activeSpanId.value))
+const traceLogs = computed(() => collectTraceEvents(traceIndex.value.spans, expandedRowData.value))
 
 // ═══ View mode: spans vs logs ═══
 const viewMode = ref<'spans' | 'logs'>('spans')
@@ -1564,57 +1538,6 @@ function durationClass(ns: number): string {
   return 'dur-fast'
 }
 
-// ═══ Attribute helpers ═══
-
-function parseAttributes(raw: string): Record<string, unknown> {
-  try { return JSON.parse(raw) } catch { return {} }
-}
-
-const CONTEXT_KEYS = [
-  'user.id', 'user.email', 'user.subscription.plan', 'user.subscription.trial',
-  'user.activated', 'article.id', 'article.published', 'article.title',
-  'article.word_count', 'gateway.route', 'email.status', 'email.provider',
-  'email.error', 'queue.system', 'queue.name', 'db.system', 'db.operation',
-  'db.table', 'db.rows_affected', 'cache.system', 'cache.operation',
-  'cache.hit', 'deploy.version', 'deploy.commit',
-  'feature_flags.new_editor', 'feature_flags.v2_api', 'slow_request',
-  'downstream.articles.status', 'downstream.notifications.status',
-]
-
-const NOISE_KEYS = new Set([
-  'http.method', 'http.route', 'http.target', 'http.url', 'http.scheme',
-  'http.status_code', 'http.status_text', 'http.flavor', 'http.host',
-  'http.user_agent', 'http.request_content_length_uncompressed',
-  'http.request.method', 'http.request.method_original',
-  'http.response.status_code', 'http.response.header.content-length',
-  'net.host.ip', 'net.host.name', 'net.host.port',
-  'net.peer.ip', 'net.peer.port', 'net.transport',
-  'network.peer.address', 'network.peer.port',
-  'server.address', 'server.port',
-  'url.full', 'url.path', 'url.query', 'url.scheme',
-  'user_agent.original', 'service.name', 'service.version', 'host.name',
-])
-
-function getContextAttrs(raw: string): { key: string; value: string }[] {
-  const attrs = parseAttributes(raw)
-  const out: { key: string; value: string }[] = []
-  for (const key of CONTEXT_KEYS) {
-    if (key in attrs && attrs[key] !== '' && attrs[key] !== undefined)
-      out.push({ key, value: String(attrs[key]) })
-  }
-  return out
-}
-
-function getFilteredAttrs(raw: string): Record<string, unknown> {
-  const attrs = parseAttributes(raw)
-  const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(attrs)) {
-    if (!NOISE_KEYS.has(k)) out[k] = v
-  }
-  return out
-}
-
-
 // ═══ Stats ═══
 
 const spanSummary = computed(() => {
@@ -2435,20 +2358,16 @@ function toggleRow(index: number) {
 }
 
 function openDetailModal(index: number) {
-  expandedRow.value = index
-  expandedTab.value = null
+  const row = visibleSpanResults.value[index]
+  if (!row) return
   resetDetailData()
-  selectedSpanId.value = null
-  timelineExpandedSpan.value = null
+  expandedRowData.value = row
+  originalSpanId.value = row.span_id
   modalOpen.value = true
   modalSource.value = 'span'
   modalRowIndex.value = index
   modalLogIndex.value = null
-  const row = visibleSpanResults.value[index]
-  if (row) {
-    loadApmData(row)
-    if (row.trace_id) loadTraceData(row)
-  }
+  if (row.trace_id) void loadTraceData(row.trace_id)
   syncUrlState()
 }
 
@@ -2460,40 +2379,21 @@ async function openLogDetailModal(logIdx: number) {
   if (opening !== detailGeneration || logEntries.value[logIdx]?.key !== entry.key) return
   entry = logEntries.value[logIdx]!
   if (modalOpen.value) detailPanel.value?.focus()
-  copiedKey.value = null
   selectedRowIndex.value = logIdx
   modalOpen.value = true
   modalSource.value = 'log'
   modalLogIndex.value = logIdx
   modalRowIndex.value = entry._sourceRowIndex >= 0 ? entry._sourceRowIndex : null
-  expandedRow.value = entry._sourceRowIndex >= 0 ? entry._sourceRowIndex : null
-  expandedTab.value = null
   resetDetailData()
-  selectedSpanId.value = null
+  expandedRowData.value = entry._sourceRowIndex >= 0 ? results.value[entry._sourceRowIndex] ?? null : null
+  originalSpanId.value = expandedRowData.value?.span_id || entry.span_id || ''
   expandedLogRow.value = logIdx
   // Seed the context-stream scope with the log's service so "Show surrounding
   // logs" is usable on open; the picker in the Context tab refines it.
   const first = getContextStreamAttrs(entry)[0]
   contextStreamSelectedAttrs.value = new Set(first ? [first.id] : [])
-  // Load trace/APM only if linked to a span
-  if (entry._sourceRowIndex >= 0) {
-    const row = results.value[entry._sourceRowIndex]
-    if (row) {
-      loadApmData(row)
-      if (row.trace_id) loadTraceData(row)
-    }
-  } else if (entry.trace_id) {
-    // Standalone log with trace_id — try loading trace
-    const generation = detailGeneration
-    expandedTraceLoading.value = true
-    api.getTrace(entry.trace_id).then(t => {
-      if (generation === detailGeneration) expandedTrace.value = t
-    }).catch(() => {
-      if (generation === detailGeneration) expandedTrace.value = null
-    }).finally(() => {
-      if (generation === detailGeneration) expandedTraceLoading.value = false
-    })
-  }
+  const traceId = expandedRowData.value?.trace_id || entry.trace_id
+  if (traceId) void loadTraceData(traceId)
 }
 
 // The active modal data for log-only entries
@@ -2514,7 +2414,7 @@ function onDetailKeydown(event: KeyboardEvent) {
   }
 }
 
-function filterFromLog(field: string, value: string) {
+function filterFromInspector(field: string, value: string) {
   closeDetailPanel()
   // A value containing spaces or operators must remain a single literal.
   addFilter(field, showQueryBuilder.value ? value : JSON.stringify(value))
@@ -2535,11 +2435,8 @@ const modalK8sMeta = computed(() => {
 })
 
 function closeDetailPanel() {
-  expandedRow.value = null
   resetDetailData()
-  selectedSpanId.value = null
   expandedLogRow.value = null
-  timelineExpandedSpan.value = null
   modalOpen.value = false
   modalSource.value = 'span'
   modalRowIndex.value = null
@@ -3033,57 +2930,17 @@ function formatCtxTimestamp(ns: number): string {
   } catch { return String(ns) }
 }
 
-async function loadApmData(row: RushEvent) {
-  if (expandedApm.value) return
+async function loadTraceData(traceId: string) {
   const generation = detailGeneration
-  expandedApmLoading.value = true
-  try {
-    const eventTime = new Date(Number(row.timestamp) / 1_000_000)
-    expandedApmEventMs.value = eventTime.getTime()
-    const from = new Date(eventTime.getTime() - 15 * 60 * 1000).toISOString()
-    const to = new Date(eventTime.getTime() + 15 * 60 * 1000).toISOString()
-    const res = await api.queryTimeseries({
-      time_range: { from, to },
-      filters: [{ field: 'service_name', op: '=', value: row.service_name }],
-      interval: '1m',
-    })
-    if (generation === detailGeneration) expandedApm.value = (res.buckets || []) as TimeseriesBucket[]
-  } catch {
-    if (generation === detailGeneration) expandedApm.value = []
-  } finally {
-    if (generation === detailGeneration) expandedApmLoading.value = false
-  }
-}
-
-async function loadApmFromSpanNode(span: import('../types').SpanNode) {
-  if (expandedApm.value) return
-  expandedApmLoading.value = true
-  try {
-    const us = parseTraceTimestamp(span.timestamp)
-    const eventMs = us / 1000
-    expandedApmEventMs.value = eventMs
-    const from = new Date(eventMs - 15 * 60 * 1000).toISOString()
-    const to = new Date(eventMs + 15 * 60 * 1000).toISOString()
-    const res = await api.queryTimeseries({
-      time_range: { from, to },
-      filters: [{ field: 'service_name', op: '=', value: span.service_name }],
-      interval: '1m',
-    })
-    expandedApm.value = (res.buckets || []) as TimeseriesBucket[]
-  } catch {
-    expandedApm.value = []
-  } finally {
-    expandedApmLoading.value = false
-  }
-}
-
-async function loadTraceData(row: RushEvent) {
-  if (expandedTrace.value) return
-  const generation = detailGeneration
+  detailTraceId.value = traceId
   expandedTraceLoading.value = true
   try {
-    const trace = await api.getTrace(row.trace_id)
-    if (generation === detailGeneration) expandedTrace.value = trace
+    const trace = await api.getTrace(traceId)
+    if (generation !== detailGeneration) return
+    expandedTrace.value = trace
+    if (!expandedRowData.value && !activeSpanNode.value && traceIndex.value.entry) {
+      selectedSpanId.value = traceIndex.value.entry.span_id
+    }
   } catch {
     if (generation === detailGeneration) expandedTrace.value = null
   } finally {
@@ -3091,8 +2948,10 @@ async function loadTraceData(row: RushEvent) {
   }
 }
 
-function selectDetailTab(tab: 'metrics' | 'attributes' | 'k8s') {
-  expandedTab.value = expandedTab.value === tab ? null : tab
+function selectTraceSpan(spanId: string) {
+  copiedKey.value = null
+  selectedSpanId.value = spanId
+  syncUrlState()
 }
 
 function openServiceContext() {
@@ -3105,347 +2964,11 @@ function openInvestigationContext() {
   router.push({ path: '/investigate', query: traceId ? { trace_id: traceId } : {} })
 }
 
-
-
-function selectTraceSpan(spanId: string) {
-  selectedSpanId.value = spanId
-  timelineExpandedSpan.value = timelineExpandedSpan.value === spanId ? null : spanId
-}
-
-
-
-// @ts-ignore reserved for template use
-function getSpanLogs(span: import('../types').SpanNode): TraceLo[] {
-  const logs: TraceLo[] = []
-  if (!span.events?.length) return logs
-  for (const evt of span.events) {
-    const attrs = evt.attributes || {}
-    const message = (attrs['log.message'] as string) || (attrs['exception.message'] as string) || evt.name || ''
-    const level = ((attrs['log.level'] as string) || (attrs['log.severity'] as string) || '').toLowerCase()
-    logs.push({
-      timestamp: evt.timestamp,
-      service_name: span.service_name,
-      span_id: span.span_id,
-      span_name: span.http_method ? `${span.http_method} ${span.http_path}` : span.span_id.slice(0, 8),
-      level,
-      message,
-      event_name: evt.name,
-      attrs,
-      isCurrentSpan: true,
-    })
-  }
-  logs.sort((a, b) => parseTraceTimestamp(a.timestamp) - parseTraceTimestamp(b.timestamp))
-  return logs
-}
-
-
-// ── Mocked metrics data ──
-interface MockMetric {
-  timestamp: string
-  cpu: number
-  memoryMb: number
-}
-
-function generateMockTimeseries(seedStr: string, baseCpu: number, baseMemMb: number, eventMs: number): MockMetric[] {
-  let seed = 0
-  for (const c of seedStr) seed += c.charCodeAt(0)
-  const metrics: MockMetric[] = []
-  for (let i = 0; i < 30; i++) {
-    const t = new Date(eventMs - 15 * 60 * 1000 + i * 60 * 1000)
-    const noise = Math.sin(seed + i * 0.7) * 15 + Math.cos(seed * 0.3 + i * 1.2) * 8
-    const cpu = Math.max(2, Math.min(95, baseCpu + noise + (i > 12 && i < 20 ? 15 : 0)))
-    const memNoise = Math.sin(seed * 0.5 + i * 0.4) * 40 + Math.cos(seed + i) * 20
-    const memoryMb = Math.max(64, Math.min(baseMemMb * 2, baseMemMb + memNoise + (i > 10 && i < 25 ? 30 : 0)))
-    metrics.push({
-      timestamp: t.toISOString(),
-      cpu: Math.round(cpu * 10) / 10,
-      memoryMb: Math.round(memoryMb),
-    })
-  }
-  return metrics
-}
-
-function mockMetricsMarkerX(timestamps: string[]): number {
-  if (timestamps.length < 2) return dpChartPad.left + dpInnerW / 2
-  const firstMs = new Date(timestamps[0]!).getTime()
-  const lastMs = new Date(timestamps[timestamps.length - 1]!).getTime()
-  const rangeMs = lastMs - firstMs
-  if (rangeMs <= 0) return dpChartPad.left + dpInnerW / 2
-  const ratio = Math.max(0, Math.min(1, (expandedApmEventMs.value - firstMs) / rangeMs))
-  return dpChartPad.left + ratio * dpInnerW
-}
-
-const mockedPodMetrics = computed((): MockMetric[] => {
-  const row = expandedRowData.value
-  if (!row) return []
-  const eventMs = Number(row.timestamp) / 1_000_000
-  return generateMockTimeseries(row.service_name + (row.host_name || ''), 35, 220, eventMs)
-})
-
-const mockedNodeMetrics = computed(() => {
-  const row = expandedRowData.value
-  const hostSeed = row ? (row.host_name || 'node-default') : 'node-default'
-  let seed = 0
-  for (const c of hostSeed.toString()) seed += c.charCodeAt(0)
-  const eventMs = row ? Number(row.timestamp) / 1_000_000 : Date.now()
-  return {
-    cpuCores: 4 + (seed % 4) * 2,
-    memoryTotalGb: 8 + (seed % 3) * 8,
-    loadAvg: [
-      Math.round((0.5 + Math.sin(seed) * 1.5) * 100) / 100,
-      Math.round((0.4 + Math.cos(seed) * 1.2) * 100) / 100,
-      Math.round((0.3 + Math.sin(seed * 2) * 0.8) * 100) / 100,
-    ],
-    uptimeDays: 10 + (seed % 90),
-    timeseries: generateMockTimeseries(hostSeed.toString() + '-node', 25, 3500, eventMs),
-  }
-})
-
-function dpServiceColor(name: string): string {
-  return serviceColor(name, expandedTrace.value?.services)
-}
-
-// ═══ APM chart helpers (mirrors ApmView patterns) ═══
 /** Parse a ClickHouse timestamp string (no tz suffix) as UTC */
 function parseBucketUtc(bucket: string): number {
   // ClickHouse returns "YYYY-MM-DD HH:MM:SS..." with no timezone → treat as UTC
   const iso = bucket.replace(' ', 'T').replace(/(\.\d{3})\d*$/, '$1') + 'Z'
   return new Date(iso).getTime()
-}
-
-const dpChartW = 480
-const dpChartH = 100
-const dpChartPad = { top: 6, right: 6, bottom: 18, left: 40 }
-const dpInnerW = dpChartW - dpChartPad.left - dpChartPad.right
-const dpInnerH = dpChartH - dpChartPad.top - dpChartPad.bottom
-
-function dpAreaPath(values: number[]): string {
-  if (!values.length) return ''
-  const maxVal = Math.max(...values, 1)
-  const stepX = dpInnerW / Math.max(values.length - 1, 1)
-  let d = `M${dpChartPad.left},${dpChartPad.top + dpInnerH}`
-  for (let i = 0; i < values.length; i++) {
-    const x = dpChartPad.left + i * stepX
-    const y = dpChartPad.top + dpInnerH - ((values[i] ?? 0) / maxVal) * dpInnerH
-    d += ` L${x},${y}`
-  }
-  d += ` L${dpChartPad.left + (values.length - 1) * stepX},${dpChartPad.top + dpInnerH} Z`
-  return d
-}
-
-function dpLinePath(values: number[]): string {
-  if (!values.length) return ''
-  const maxVal = Math.max(...values, 1)
-  const stepX = dpInnerW / Math.max(values.length - 1, 1)
-  let d = ''
-  for (let i = 0; i < values.length; i++) {
-    const x = dpChartPad.left + i * stepX
-    const y = dpChartPad.top + dpInnerH - ((values[i] ?? 0) / maxVal) * dpInnerH
-    d += i === 0 ? `M${x},${y}` : ` L${x},${y}`
-  }
-  return d
-}
-
-function dpYTicks(values: number[]): Array<{ label: string; y: number }> {
-  const maxVal = Math.max(...values, 1)
-  return [0, 0.5, 1].map(s => ({
-    label: dpFormatCompact(maxVal * s),
-    y: dpChartPad.top + dpInnerH - s * dpInnerH,
-  }))
-}
-
-function dpXLabels(buckets: TimeseriesBucket[]): Array<{ label: string; x: number }> {
-  if (buckets.length < 2) return []
-  const stepX = dpInnerW / Math.max(buckets.length - 1, 1)
-  const skip = Math.max(1, Math.floor(buckets.length / 5))
-  const labels: Array<{ label: string; x: number }> = []
-  for (let i = 0; i < buckets.length; i += skip) {
-    const d = new Date(parseBucketUtc(buckets[i]!.bucket))
-    labels.push({
-      label: `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`,
-      x: dpChartPad.left + i * stepX,
-    })
-  }
-  return labels
-}
-
-function dpEventMarkerX(buckets: TimeseriesBucket[]): number {
-  if (buckets.length < 2) return dpChartPad.left + dpInnerW / 2
-  const firstMs = parseBucketUtc(buckets[0]!.bucket)
-  const lastMs = parseBucketUtc(buckets[buckets.length - 1]!.bucket)
-  const rangeMs = lastMs - firstMs
-  if (rangeMs <= 0) return dpChartPad.left + dpInnerW / 2
-  const eventMs = expandedApmEventMs.value
-  const ratio = Math.max(0, Math.min(1, (eventMs - firstMs) / rangeMs))
-  return dpChartPad.left + ratio * dpInnerW
-}
-
-function dpFormatCompact(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
-  if (n >= 1) return n.toFixed(0)
-  if (n > 0) return n.toFixed(2)
-  return '0'
-}
-
-function dpFormatMs(ms: number): string {
-  if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`
-  return `${ms.toFixed(1)}ms`
-}
-
-// ── Chart hover tooltip state ──
-const chartHover = ref<{ bucketIdx: number; chartType: string } | null>(null)
-
-function dpHoverBucketX(idx: number, total: number): number {
-  const stepX = dpInnerW / Math.max(total - 1, 1)
-  return dpChartPad.left + idx * stepX
-}
-
-function dpChartMouseMove(e: MouseEvent, chartType: string) {
-  const svg = (e.currentTarget as SVGSVGElement)
-  const rect = svg.getBoundingClientRect()
-  const buckets = expandedApm.value
-  if (!buckets?.length) return
-  const mouseX = ((e.clientX - rect.left) / rect.width) * dpChartW
-  const stepX = dpInnerW / Math.max(buckets.length - 1, 1)
-  const relX = mouseX - dpChartPad.left
-  const idx = Math.round(relX / stepX)
-  if (idx >= 0 && idx < buckets.length) {
-    // A new object re-renders the panel; most moves stay within one bucket.
-    if (chartHover.value?.bucketIdx === idx && chartHover.value.chartType === chartType) return
-    chartHover.value = { bucketIdx: idx, chartType }
-  }
-}
-
-function dpChartMouseLeave() {
-  chartHover.value = null
-}
-
-function dpHoverTime(idx: number): string {
-  const buckets = expandedApm.value
-  if (!buckets?.[idx]) return ''
-  const d = new Date(parseBucketUtc(buckets[idx].bucket))
-  return d.toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
-}
-
-function dpHoverDate(idx: number): string {
-  const buckets = expandedApm.value
-  if (!buckets?.[idx]) return ''
-  const d = new Date(parseBucketUtc(buckets[idx].bucket))
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-}
-
-const apmSummary = computed(() => {
-  const b = expandedApm.value
-  if (!b || !b.length) return null
-  const total = b.reduce((s, x) => s + x.count, 0)
-  const errors = b.reduce((s, x) => s + x.error_count, 0)
-  const avgDur = b.reduce((s, x) => s + x.avg_duration_ms * x.count, 0) / (total || 1)
-  const p50 = b.reduce((s, x) => s + x.p50_ms * x.count, 0) / (total || 1)
-  return {
-    total,
-    errors,
-    errorRate: total ? (errors / total) * 100 : 0,
-    avgDur,
-    p50,
-    p95: Math.max(...b.map(x => x.p95_ms)),
-    p99: Math.max(...b.map(x => x.p99_ms)),
-    rateValues: b.map(x => x.count),
-    errorValues: b.map(x => x.error_count),
-    p50Values: b.map(x => x.p50_ms),
-    p95Values: b.map(x => x.p95_ms),
-    p99Values: b.map(x => x.p99_ms),
-  }
-})
-
-interface TraceLo {
-  timestamp: string
-  service_name: string
-  span_id: string
-  span_name: string
-  level: string
-  message: string
-  event_name: string
-  attrs: Record<string, unknown>
-  isCurrentSpan: boolean
-}
-
-const traceLogs = computed((): TraceLo[] => {
-  const row = expandedRowData.value
-  const allSpans = expandedTraceSpans.value
-  if (!row && allSpans.length === 0) return []
-  const logs: TraceLo[] = []
-  const seenKeys = new Set<string>()
-
-  // 1) Extract from trace API spans (SpanNode.events)
-  for (const span of allSpans) {
-    if (!span.events?.length) continue
-    for (const evt of span.events) {
-      const attrs = evt.attributes || {}
-      const message = (attrs['log.message'] as string) || (attrs['exception.message'] as string) || evt.name || ''
-      const level = ((attrs['log.level'] as string) || (attrs['log.severity'] as string) || '').toLowerCase()
-      const key = `${span.span_id}:${evt.timestamp}:${evt.name}`
-      seenKeys.add(key)
-      logs.push({
-        timestamp: evt.timestamp,
-        service_name: span.service_name,
-        span_id: span.span_id,
-        span_name: span.http_method ? `${span.http_method} ${span.http_path}` : span.span_id.slice(0, 8),
-        level,
-        message,
-        event_name: evt.name,
-        attrs,
-        isCurrentSpan: span.span_id === activeSpanId.value,
-      })
-    }
-  }
-
-  // 2) Also extract from the original RushEvent inline events (event_names/event_attributes/event_timestamps)
-  //    These may contain logs not present in the trace API response
-  if (row && row.event_names?.length) {
-    for (let i = 0; i < row.event_names.length; i++) {
-      const evtAttrsRaw = row.event_attributes?.[i]
-      let evtAttrs: Record<string, unknown> = {}
-      if (evtAttrsRaw) {
-        try { evtAttrs = JSON.parse(evtAttrsRaw) } catch {}
-      }
-      const message = (evtAttrs['log.message'] as string) || (evtAttrs['exception.message'] as string) || row.event_names[i] || ''
-      const level = ((evtAttrs['log.level'] as string) || (evtAttrs['log.severity'] as string) || '').toLowerCase()
-      // Derive timestamp: event_timestamps are in nanoseconds
-      const tsNs = row.event_timestamps?.[i]
-      let tsStr = ''
-      if (tsNs) {
-        const d = new Date(Number(tsNs) / 1_000_000)
-        tsStr = d.toISOString().replace('T', ' ').replace('Z', '').replace(/(\.\d{3})\d*$/, '$1') + '000000'
-      }
-      // Deduplicate against trace API events
-      const key = `${row.span_id}:${tsStr}:${row.event_names[i]}`
-      if (seenKeys.has(key)) continue
-      logs.push({
-        timestamp: tsStr || new Date(Number(row.timestamp) / 1_000_000).toISOString().replace('T', ' '),
-        service_name: row.service_name,
-        span_id: row.span_id,
-        span_name: row.http_method ? `${row.http_method} ${row.http_path}` : row.span_id.slice(0, 8),
-        level,
-        message,
-        event_name: row.event_names[i] ?? '',
-        attrs: evtAttrs,
-        isCurrentSpan: row.span_id === activeSpanId.value,
-      })
-    }
-  }
-
-  logs.sort((a, b) => parseTraceTimestamp(a.timestamp) - parseTraceTimestamp(b.timestamp))
-  return logs
-})
-
-function formatLogTs(ts: string): string {
-  try {
-    const us = parseTraceTimestamp(ts)
-    if (isNaN(us)) return ts
-    const d = new Date(us / 1000) // μs → ms
-    return d.toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3 } as any)
-  } catch { return ts }
 }
 
 function addFilter(field: string, value: string | number) {
@@ -3892,10 +3415,9 @@ function buildQueryParams(): Record<string, string> {
     }
   }
   // Deep-link to open span
-  if (modalOpen.value && expandedRowData.value) {
-    const row = expandedRowData.value
-    if (row.trace_id) p.trace = row.trace_id
-    if (row.span_id) p.span = row.span_id
+  if (modalOpen.value && !inspectedLog.value && detailTraceId.value && activeSpanId.value) {
+    p.trace = detailTraceId.value
+    p.span = activeSpanId.value
   }
   // Deep-link to a specific log line (logs mode, inline-expanded row).
   // Encodes the log's timestamp (ns) so the link scrolls to and highlights it.
@@ -4169,34 +3691,21 @@ onMounted(async () => {
     const { trace, span } = pendingDeepLink.value
     pendingDeepLink.value = null
     // Try to find the span in current results
-    const idx = results.value.findIndex(r => r.trace_id === trace && r.span_id === span)
+    const idx = visibleSpanResults.value.findIndex(r => r.trace_id === trace && r.span_id === span)
     if (idx >= 0) {
       openDetailModal(idx)
     } else {
-      // Span not in results — load trace directly and show modal
+      resetDetailData()
       modalOpen.value = true
       modalSource.value = 'span'
-      expandedTraceLoading.value = true
-      try {
-        const traceData = await api.getTrace(trace)
-        expandedTrace.value = traceData
-        // Select the specific span in the trace
-        selectedSpanId.value = span
-        // Load APM data using the span from the trace
-        const allSpans = flattenSpans(traceData.spans)
-        const targetSpan = allSpans.find(s => s.span_id === span) || allSpans[0]
-        if (targetSpan) {
-          loadApmFromSpanNode(targetSpan)
-        }
-      } catch {
-        expandedTrace.value = null
-      } finally {
-        expandedTraceLoading.value = false
-      }
+      originalSpanId.value = span
+      void loadTraceData(trace)
+      syncUrlState()
     }
   }
 })
 watch([activeTenant, storageUserId], async () => {
+  if (modalOpen.value) closeDetailPanel()
   stopLive(); activeSearchController?.abort()
   // Keep the selected ID until it is checked in the new tenant/user scope.
   // Clearing it here would briefly issue an unfiltered All logs request.
@@ -4259,7 +3768,7 @@ watch([() => route.query.mode, () => route.query.log_view], ([mode, id]) => {
         :aria-label="inspectedLog ? 'Log details' : 'Span details'"
         tabindex="-1"
         @keydown.stop="onDetailKeydown"
-        :class="[{ 'log-panel': inspectedLog }, modalSource === 'log' && modalLogEntry ? `dp-tone-${logSeverityTone(modalLogEntry.level)}` : 'dp-tone-info']"
+        :class="[{ 'log-panel': inspectedLog, 'trace-panel': !inspectedLog }, modalSource === 'log' && modalLogEntry ? `dp-tone-${logSeverityTone(modalLogEntry.level)}` : 'dp-tone-info']"
         @click.stop
       >
         <div class="detail-panel-inner">
@@ -4277,444 +3786,80 @@ watch([() => route.query.mode, () => route.query.log_view], ([mode, id]) => {
             :copied-key="copiedKey"
             :load-failed="logDetailErrors.has(inspectedLog._sourceLogIndex)"
             @navigate="openLogDetailModal"
-            @context="expandedTab = $event ? 'context' : null"
+            @context="expandedTab = $event ? 'context' : 'overview'"
             @close="closeDetailPanel"
             @copy="copyText"
-            @filter="filterFromLog"
+            @filter="filterFromInspector"
             @retry="hydrateOtelLog(inspectedLog)"
           />
-          <div v-else class="dp-header">
-            <div class="dp-header-left" v-if="expandedRowData || activeSpanNode">
-              <span class="dp-svc">{{ activeSpanNode?.service_name || expandedRowData?.service_name }}</span>
-              <span class="method-badge" :class="activeSpanNode?.http_method || expandedRowData?.http_method">{{ activeSpanNode?.http_method || expandedRowData?.http_method }}</span>
-              <span class="dp-path mono">{{ activeSpanNode?.http_path || expandedRowData?.http_path }}</span>
-              <span class="mono" :class="statusClass(activeSpanNode?.status || expandedRowData?.status || '', activeSpanNode?.http_status_code ?? expandedRowData?.http_status_code ?? 0)">{{ (activeSpanNode?.http_status_code ?? expandedRowData?.http_status_code) || '\u2014' }}</span>
-              <span class="mono" :class="durationClass(activeSpanNode?.duration_ns ?? expandedRowData?.duration_ns ?? 0)">{{ formatDuration(activeSpanNode?.duration_ns ?? expandedRowData?.duration_ns ?? 0) }}</span>
-              <span v-if="selectedSpanId && expandedRowData && selectedSpanId !== expandedRowData.span_id" class="dp-back-link" @click.stop="selectedSpanId = null">&larr; back to original</span>
-            </div>
-            <div class="dp-header-right">
-              <router-link v-if="relatedProfile" :to="relatedProfile" class="trace-link" title="Service-wide CPU samples around this span, including other requests" @click.stop>Related CPU profile</router-link>
-              <router-link v-if="expandedRowData?.trace_id || (activeSpanNode as any)?.trace_id || modalLogEntry?.trace_id" :to="`/trace/${expandedRowData?.trace_id || (activeSpanNode as any)?.trace_id || modalLogEntry?.trace_id}`" class="trace-link" @click.stop>Full trace &rarr;</router-link>
-              <button class="dp-close" @click="closeDetailPanel()" title="Close (Esc)">&times;</button>
-            </div>
-          </div>
-
-          <!-- Tab bar + full-width content area -->
-          <div v-if="!inspectedLog" class="dp-tabs">
-            <button class="dp-tab" :class="{ active: expandedTab === null }" @click.stop="expandedTab = null">Details</button>
-            <button v-if="expandedRowData || activeSpanNode" class="dp-tab" :class="{ active: expandedTab === 'metrics' }" @click.stop="selectDetailTab('metrics')">Metrics</button>
-            <button class="dp-tab" :class="{ active: expandedTab === 'attributes' }" @click.stop="selectDetailTab('attributes')">Attributes</button>
-            <button class="dp-tab" :class="{ active: expandedTab === 'context' }" @click.stop="expandedTab = 'context'">Context</button>
-          </div>
-
-          <div v-if="!inspectedLog || expandedTab === 'context'" class="dp-body">
-            <!-- ═══ DEFAULT VIEW: Details (metadata, logs, APM) ═══ -->
-            <template v-if="expandedTab === null">
-
-              <!-- Span detail view (original behavior) -->
-              <template v-if="expandedRowData || activeSpanNode">
-
-              <!-- Trace Details (shown first) -->
-              <template v-if="expandedTrace && expandedTrace.spans.length">
-                <div class="dp-section-header">
-                  <span class="dp-section-title">Trace Details</span>
-                </div>
-                <div class="dp-meta-row">
-                  <span class="dp-meta-item"><span class="text-muted">trace</span> <span class="mono">{{ expandedTrace.trace_id.slice(0, 16) }}</span></span>
-                  <span class="dp-meta-item">
-                    <span class="text-muted">entry</span>
-                    <span class="mono">{{ expandedTrace.spans[0]!.service_name }}</span>
-                    <span v-if="expandedTrace.spans[0]!.http_method" class="method-badge" :class="expandedTrace.spans[0]!.http_method" style="margin-left: 4px;">{{ expandedTrace.spans[0]!.http_method }}</span>
-                    <span class="mono" style="margin-left: 4px;">{{ expandedTrace.spans[0]!.http_path || expandedTrace.spans[0]!.span_id.slice(0, 8) }}</span>
-                  </span>
-                  <span class="dp-meta-item"><span class="text-muted">total</span> <span class="mono">{{ formatDuration(expandedTrace.duration_ns) }}</span></span>
-                  <span class="dp-meta-item"><span class="text-muted">spans</span> <span class="mono">{{ expandedTrace.span_count }}</span></span>
-                  <span class="dp-meta-item"><span class="text-muted">services</span> <span class="mono">{{ expandedTrace.services.join(', ') }}</span></span>
-                </div>
-              </template>
-
-              <!-- Span Details -->
-              <div class="dp-section-header" style="margin-top: var(--sp-1);">
-                <span class="dp-section-title">Span Details</span>
+          <TraceInspector
+            v-else
+            v-model:tab="expandedTab"
+            :trace="expandedTrace"
+            :trace-id="detailTraceId"
+            :loading="expandedTraceLoading"
+            :row="expandedRowData"
+            :index="traceIndex"
+            :original-id="originalSpanId"
+            :active-span-id="activeSpanId"
+            :events="traceLogs"
+            :copied-key="copiedKey"
+            @close="closeDetailPanel"
+            @select="selectTraceSpan"
+            @copy="copyText"
+            @filter="filterFromInspector"
+            @retry="loadTraceData(detailTraceId)"
+          />
+          <div v-if="expandedTab === 'context'" class="dp-body">
+            <aside class="investigation-rail">
+              <div v-if="!inspectedLog" class="ir-eyebrow">Investigation context</div>
+              <h3 v-if="!inspectedLog">{{ activeSpanNode?.service_name || expandedRowData?.service_name || modalLogEntry?.service_name || 'Selected event' }}</h3>
+              <div v-if="inspectedLog && (expandedTrace || traceLogs.length)" class="ir-summary">
+                <span v-if="expandedTrace"><b>{{ expandedTrace.span_count }}</b> spans</span>
+                <span v-if="expandedTrace"><b>{{ expandedTrace.services.length }}</b> services</span>
+                <span v-if="traceLogs.length"><b>{{ traceLogs.length }}</b> trace events</span>
               </div>
-              <div class="dp-meta-row">
-                <span class="dp-meta-item"><span class="text-muted">span</span> <span class="mono">{{ activeSpanNode?.span_id || expandedRowData?.span_id }}</span></span>
-                <span class="dp-meta-item"><span class="text-muted">parent</span> <span class="mono">{{ (activeSpanNode?.parent_span_id || expandedRowData?.parent_span_id) || '\u2014' }}</span></span>
-                <span class="dp-meta-item"><span class="text-muted">time</span> <span class="mono">{{ activeSpanNode ? activeSpanNode.timestamp : expandedRowData ? formatTimestamp(expandedRowData.timestamp) : '\u2014' }}</span></span>
-                <span class="dp-meta-item"><span class="text-muted">host</span> <span class="mono">{{ expandedRowData?.host_name || '\u2014' }}</span></span>
-                <span class="dp-meta-item"><span class="text-muted">env</span> <span class="mono">{{ expandedRowData?.environment || '\u2014' }}</span></span>
+              <div class="ir-actions">
+                <button class="ir-action" @click="openServiceContext">Open service health</button>
+                <button v-if="features.sre_agent" class="ir-action" @click="openInvestigationContext">Investigate with AI</button>
               </div>
-
-              <!-- Context chips (from active span's attributes or original row) -->
-              <div v-if="getContextAttrs(activeSpanNode ? JSON.stringify(activeSpanNode.attributes || {}) : (expandedRowData?.attributes || '{}')).length" class="et-detail-chips">
-                <span
-                  v-for="ctx in getContextAttrs(activeSpanNode ? JSON.stringify(activeSpanNode.attributes || {}) : (expandedRowData?.attributes || '{}')).slice(0, 12)"
-                  :key="ctx.key"
-                  class="chip"
-                  :class="{ 'chip-true': ctx.value === 'true', 'chip-false': ctx.value === 'false' }"
-                  @click.stop="addFilter(`attributes.${ctx.key}`, ctx.value)"
-                >
-                  <span class="chip-k">{{ ctx.key.split('.').pop() }}</span>
-                  <span class="chip-v">{{ ctx.value }}</span>
-                </span>
-              </div>
-
-              <!-- Trace Timeline (waterfall) — shared with the standalone trace page -->
-              <div v-if="expandedTrace && expandedTraceSpans.length" class="dp-section">
-                <TraceWaterfall
-                  :trace="expandedTrace"
-                  :active-span-id="activeSpanId"
-                  @select="selectTraceSpan"
-                />
-              </div>
-              <div v-else-if="expandedTraceLoading" class="dp-section">
-                <div class="dp-section-header">
-                  <span class="dp-section-title">Trace Timeline</span>
-                </div>
-                <div class="apm-loading"><span class="spinner-dot"></span> Loading trace&hellip;</div>
-              </div>
-
-              <!-- Trace-wide log stream -->
-              <div class="dp-section">
-                <div class="dp-section-header">
-                  <span class="dp-section-title">Log Stream</span>
-                  <span v-if="traceLogs.length" class="dp-section-meta mono">{{ traceLogs.length }} events</span>
-                </div>
-                <div v-if="expandedTraceLoading" class="apm-loading">
-                  <span class="spinner-dot"></span> Loading trace logs&hellip;
-                </div>
-                <template v-else-if="traceLogs.length">
-                  <div class="tl-list">
-                    <div
-                      v-for="(tl, li) in traceLogs"
-                      :key="li"
-                      class="tl-row"
-                      :class="{ 'tl-row-current': tl.isCurrentSpan }"
-                    >
-                      <span class="tl-time mono">{{ formatLogTs(tl.timestamp) }}</span>
-                      <span v-if="tl.level" class="log-lv" :class="'lv-' + tl.level">{{ tl.level }}</span>
-                      <span class="tl-svc" :style="{ color: dpServiceColor(tl.service_name) }">{{ tl.service_name }}</span>
-                      <span class="tl-span mono">{{ tl.span_name }}</span>
-                      <span class="tl-msg mono">{{ tl.message }}</span>
-                    </div>
-                  </div>
-                </template>
-                <div v-else class="text-muted" style="font-size: 11px; padding: 8px 0">No log events found in this trace. Auto-instrumented spans (dns, net, fs) may not produce log events.</div>
-              </div>
-
-              <!-- APM ±15m -->
-              <div class="dp-section">
-                <div class="dp-section-header">
-                  <span class="dp-section-title">APM &plusmn;15m</span>
-                  <span v-if="apmSummary" class="dp-section-meta mono">
-                    {{ apmSummary.total.toLocaleString() }} req &middot; {{ apmSummary.errorRate.toFixed(1) }}% err &middot; p95 {{ dpFormatMs(apmSummary.p95) }}
-                  </span>
-                </div>
-                <div v-if="expandedApmLoading" class="apm-loading">
-                  <span class="spinner-dot"></span> Loading APM data&hellip;
-                </div>
-                <template v-else-if="apmSummary">
-                  <div class="apm-summary">
-                    <div class="apm-stat">
-                      <div class="apm-stat-label">Requests</div>
-                      <div class="apm-stat-value">{{ apmSummary.total.toLocaleString() }}</div>
-                    </div>
-                    <div class="apm-stat">
-                      <div class="apm-stat-label">Error Rate</div>
-                      <div class="apm-stat-value" :class="{ 'apm-stat-error': apmSummary.errors > 0 }">{{ apmSummary.errorRate.toFixed(1) }}%</div>
-                    </div>
-                    <div class="apm-stat">
-                      <div class="apm-stat-label">Avg</div>
-                      <div class="apm-stat-value">{{ dpFormatMs(apmSummary.avgDur) }}</div>
-                    </div>
-                    <div class="apm-stat">
-                      <div class="apm-stat-label">p50</div>
-                      <div class="apm-stat-value">{{ dpFormatMs(apmSummary.p50) }}</div>
-                    </div>
-                    <div class="apm-stat">
-                      <div class="apm-stat-label">p95</div>
-                      <div class="apm-stat-value">{{ dpFormatMs(apmSummary.p95) }}</div>
-                    </div>
-                    <div class="apm-stat">
-                      <div class="apm-stat-label">p99</div>
-                      <div class="apm-stat-value">{{ dpFormatMs(apmSummary.p99) }}</div>
-                    </div>
-                  </div>
-                  <div class="dp-charts-row">
-                    <div class="dp-chart-panel">
-                      <div class="dp-chart-title">Request Rate</div>
-                      <svg :viewBox="`0 0 ${dpChartW} ${dpChartH}`" preserveAspectRatio="none" class="dp-chart-svg" @mousemove="dpChartMouseMove($event, 'rate')" @mouseleave="dpChartMouseLeave">
-                        <template v-for="tick in dpYTicks(apmSummary.rateValues)" :key="'ry'+tick.label">
-                          <line :x1="dpChartPad.left" :y1="tick.y" :x2="dpChartW - dpChartPad.right" :y2="tick.y" class="dp-grid-line" />
-                          <text :x="dpChartPad.left - 4" :y="tick.y + 3" class="dp-axis-label" text-anchor="end">{{ tick.label }}</text>
-                        </template>
-                        <template v-for="lbl in dpXLabels(expandedApm!)" :key="'rx'+lbl.label">
-                          <text :x="lbl.x" :y="dpChartH - 2" class="dp-axis-label" text-anchor="middle">{{ lbl.label }}</text>
-                        </template>
-                        <path :d="dpAreaPath(apmSummary.rateValues)" class="dp-area dp-rate" />
-                        <path :d="dpLinePath(apmSummary.rateValues)" class="dp-line dp-rate" />
-                        <line :x1="dpEventMarkerX(expandedApm!)" y1="0" :x2="dpEventMarkerX(expandedApm!)" :y2="dpChartH - dpChartPad.bottom" class="apm-marker" />
-                        <text :x="dpEventMarkerX(expandedApm!) + 3" :y="10" class="dp-marker-label">{{ new Date(expandedApmEventMs).toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }) }}</text>
-                        <template v-if="chartHover?.chartType === 'rate'">
-                          <line :x1="dpHoverBucketX(chartHover.bucketIdx, apmSummary.rateValues.length)" :y1="dpChartPad.top" :x2="dpHoverBucketX(chartHover.bucketIdx, apmSummary.rateValues.length)" :y2="dpChartH - dpChartPad.bottom" class="dp-hover-line" />
-                          <circle :cx="dpHoverBucketX(chartHover.bucketIdx, apmSummary.rateValues.length)" :cy="dpChartPad.top + dpInnerH - ((apmSummary.rateValues[chartHover.bucketIdx] ?? 0) / Math.max(...apmSummary.rateValues, 1)) * dpInnerH" r="3" class="dp-hover-dot dp-rate" />
-                        </template>
-                        <rect :x="dpChartPad.left" :y="dpChartPad.top" :width="dpInnerW" :height="dpInnerH" fill="transparent" style="cursor: crosshair" />
-                      </svg>
-                      <div v-if="chartHover?.chartType === 'rate'" class="dp-tooltip" :style="{ left: (dpHoverBucketX(chartHover.bucketIdx, apmSummary.rateValues.length) / dpChartW * 100) + '%' }">
-                        <div class="dp-tooltip-time">{{ dpHoverDate(chartHover.bucketIdx) }} {{ dpHoverTime(chartHover.bucketIdx) }}</div>
-                        <div class="dp-tooltip-val">{{ apmSummary.rateValues[chartHover.bucketIdx] }} req</div>
-                      </div>
-                    </div>
-                    <div class="dp-chart-panel">
-                      <div class="dp-chart-title">Error Rate</div>
-                      <svg :viewBox="`0 0 ${dpChartW} ${dpChartH}`" preserveAspectRatio="none" class="dp-chart-svg" @mousemove="dpChartMouseMove($event, 'error')" @mouseleave="dpChartMouseLeave">
-                        <template v-for="tick in dpYTicks(apmSummary.errorValues)" :key="'ey'+tick.label">
-                          <line :x1="dpChartPad.left" :y1="tick.y" :x2="dpChartW - dpChartPad.right" :y2="tick.y" class="dp-grid-line" />
-                          <text :x="dpChartPad.left - 4" :y="tick.y + 3" class="dp-axis-label" text-anchor="end">{{ tick.label }}</text>
-                        </template>
-                        <template v-for="lbl in dpXLabels(expandedApm!)" :key="'ex'+lbl.label">
-                          <text :x="lbl.x" :y="dpChartH - 2" class="dp-axis-label" text-anchor="middle">{{ lbl.label }}</text>
-                        </template>
-                        <path :d="dpAreaPath(apmSummary.errorValues)" class="dp-area dp-error" />
-                        <path :d="dpLinePath(apmSummary.errorValues)" class="dp-line dp-error" />
-                        <line :x1="dpEventMarkerX(expandedApm!)" y1="0" :x2="dpEventMarkerX(expandedApm!)" :y2="dpChartH - dpChartPad.bottom" class="apm-marker" />
-                        <text :x="dpEventMarkerX(expandedApm!) + 3" :y="10" class="dp-marker-label">{{ new Date(expandedApmEventMs).toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }) }}</text>
-                        <template v-if="chartHover?.chartType === 'error'">
-                          <line :x1="dpHoverBucketX(chartHover.bucketIdx, apmSummary.errorValues.length)" :y1="dpChartPad.top" :x2="dpHoverBucketX(chartHover.bucketIdx, apmSummary.errorValues.length)" :y2="dpChartH - dpChartPad.bottom" class="dp-hover-line" />
-                          <circle :cx="dpHoverBucketX(chartHover.bucketIdx, apmSummary.errorValues.length)" :cy="dpChartPad.top + dpInnerH - ((apmSummary.errorValues[chartHover.bucketIdx] ?? 0) / Math.max(...apmSummary.errorValues, 1)) * dpInnerH" r="3" class="dp-hover-dot dp-error" />
-                        </template>
-                        <rect :x="dpChartPad.left" :y="dpChartPad.top" :width="dpInnerW" :height="dpInnerH" fill="transparent" style="cursor: crosshair" />
-                      </svg>
-                      <div v-if="chartHover?.chartType === 'error'" class="dp-tooltip" :style="{ left: (dpHoverBucketX(chartHover.bucketIdx, apmSummary.errorValues.length) / dpChartW * 100) + '%' }">
-                        <div class="dp-tooltip-time">{{ dpHoverDate(chartHover.bucketIdx) }} {{ dpHoverTime(chartHover.bucketIdx) }}</div>
-                        <div class="dp-tooltip-val">{{ apmSummary.errorValues[chartHover.bucketIdx] }} errors</div>
-                      </div>
-                    </div>
-                    <div class="dp-chart-panel">
-                      <div class="dp-chart-title">
-                        Latency
-                        <span class="dp-chart-legend">
-                          <span class="dp-legend-dot dp-c-p50"></span>p50
-                          <span class="dp-legend-dot dp-c-p95"></span>p95
-                          <span class="dp-legend-dot dp-c-p99"></span>p99
-                        </span>
-                      </div>
-                      <svg :viewBox="`0 0 ${dpChartW} ${dpChartH}`" preserveAspectRatio="none" class="dp-chart-svg" @mousemove="dpChartMouseMove($event, 'latency')" @mouseleave="dpChartMouseLeave">
-                        <template v-for="tick in dpYTicks(apmSummary.p99Values)" :key="'dy'+tick.label">
-                          <line :x1="dpChartPad.left" :y1="tick.y" :x2="dpChartW - dpChartPad.right" :y2="tick.y" class="dp-grid-line" />
-                          <text :x="dpChartPad.left - 4" :y="tick.y + 3" class="dp-axis-label" text-anchor="end">{{ tick.label }}</text>
-                        </template>
-                        <template v-for="lbl in dpXLabels(expandedApm!)" :key="'dx'+lbl.label">
-                          <text :x="lbl.x" :y="dpChartH - 2" class="dp-axis-label" text-anchor="middle">{{ lbl.label }}</text>
-                        </template>
-                        <path :d="dpAreaPath(apmSummary.p99Values)" class="dp-area dp-p99" />
-                        <path :d="dpLinePath(apmSummary.p99Values)" class="dp-line dp-p99" />
-                        <path :d="dpLinePath(apmSummary.p95Values)" class="dp-line dp-p95" />
-                        <path :d="dpLinePath(apmSummary.p50Values)" class="dp-line dp-p50" />
-                        <line :x1="dpEventMarkerX(expandedApm!)" y1="0" :x2="dpEventMarkerX(expandedApm!)" :y2="dpChartH - dpChartPad.bottom" class="apm-marker" />
-                        <text :x="dpEventMarkerX(expandedApm!) + 3" :y="10" class="dp-marker-label">{{ new Date(expandedApmEventMs).toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }) }}</text>
-                        <template v-if="chartHover?.chartType === 'latency'">
-                          <line :x1="dpHoverBucketX(chartHover.bucketIdx, apmSummary.p50Values.length)" :y1="dpChartPad.top" :x2="dpHoverBucketX(chartHover.bucketIdx, apmSummary.p50Values.length)" :y2="dpChartH - dpChartPad.bottom" class="dp-hover-line" />
-                          <circle :cx="dpHoverBucketX(chartHover.bucketIdx, apmSummary.p50Values.length)" :cy="dpChartPad.top + dpInnerH - ((apmSummary.p50Values[chartHover.bucketIdx] ?? 0) / Math.max(...apmSummary.p99Values, 1)) * dpInnerH" r="3" class="dp-hover-dot dp-p50" />
-                          <circle :cx="dpHoverBucketX(chartHover.bucketIdx, apmSummary.p95Values.length)" :cy="dpChartPad.top + dpInnerH - ((apmSummary.p95Values[chartHover.bucketIdx] ?? 0) / Math.max(...apmSummary.p99Values, 1)) * dpInnerH" r="3" class="dp-hover-dot dp-p95" />
-                          <circle :cx="dpHoverBucketX(chartHover.bucketIdx, apmSummary.p99Values.length)" :cy="dpChartPad.top + dpInnerH - ((apmSummary.p99Values[chartHover.bucketIdx] ?? 0) / Math.max(...apmSummary.p99Values, 1)) * dpInnerH" r="3" class="dp-hover-dot dp-p99" />
-                        </template>
-                        <rect :x="dpChartPad.left" :y="dpChartPad.top" :width="dpInnerW" :height="dpInnerH" fill="transparent" style="cursor: crosshair" />
-                      </svg>
-                      <div v-if="chartHover?.chartType === 'latency'" class="dp-tooltip" :style="{ left: (dpHoverBucketX(chartHover.bucketIdx, apmSummary.p50Values.length) / dpChartW * 100) + '%' }">
-                        <div class="dp-tooltip-time">{{ dpHoverDate(chartHover.bucketIdx) }} {{ dpHoverTime(chartHover.bucketIdx) }}</div>
-                        <div class="dp-tooltip-val"><span class="dp-c-p50">p50</span> {{ dpFormatMs(apmSummary.p50Values[chartHover.bucketIdx] ?? 0) }}</div>
-                        <div class="dp-tooltip-val"><span class="dp-c-p95">p95</span> {{ dpFormatMs(apmSummary.p95Values[chartHover.bucketIdx] ?? 0) }}</div>
-                        <div class="dp-tooltip-val"><span class="dp-c-p99">p99</span> {{ dpFormatMs(apmSummary.p99Values[chartHover.bucketIdx] ?? 0) }}</div>
-                      </div>
-                    </div>
-                  </div>
-                </template>
-              </div>
-              </template><!-- /v-else-if expandedRowData -->
-            </template><!-- /expandedTab === null (Details) -->
-
-            <!-- ═══ METRICS TAB (full width) ═══ -->
-            <template v-if="expandedTab === 'metrics'">
-              <div class="metrics-section">
-                <!-- ── Pod Metrics ── -->
-                <div class="metrics-pod-header">
-                  <span class="dp-section-title">Pod Metrics</span>
-                  <span class="dp-section-meta mono">{{ expandedRowData?.host_name || 'unknown-pod' }} &middot; {{ expandedRowData?.service_name }}</span>
-                </div>
-
-                <div class="metrics-charts">
-                  <div class="metrics-chart-panel">
-                    <div class="dp-chart-title">CPU Usage (%)</div>
-                    <svg :viewBox="`0 0 ${dpChartW} ${dpChartH}`" preserveAspectRatio="none" class="dp-chart-svg">
-                      <template v-for="tick in dpYTicks(mockedPodMetrics.map(m => m.cpu))" :key="'pc'+tick.label">
-                        <line :x1="dpChartPad.left" :y1="tick.y" :x2="dpChartW - dpChartPad.right" :y2="tick.y" class="dp-grid-line" />
-                        <text :x="dpChartPad.left - 4" :y="tick.y + 3" class="dp-axis-label" text-anchor="end">{{ tick.label }}</text>
-                      </template>
-                      <path :d="dpAreaPath(mockedPodMetrics.map(m => m.cpu))" class="dp-area dp-cpu" />
-                      <path :d="dpLinePath(mockedPodMetrics.map(m => m.cpu))" class="dp-line dp-cpu" />
-                      <line :x1="mockMetricsMarkerX(mockedPodMetrics.map(m => m.timestamp))" y1="0" :x2="mockMetricsMarkerX(mockedPodMetrics.map(m => m.timestamp))" :y2="dpChartH - dpChartPad.bottom" class="apm-marker" />
-                    </svg>
-                  </div>
-                  <div class="metrics-chart-panel">
-                    <div class="dp-chart-title">Memory (MB)</div>
-                    <svg :viewBox="`0 0 ${dpChartW} ${dpChartH}`" preserveAspectRatio="none" class="dp-chart-svg">
-                      <template v-for="tick in dpYTicks(mockedPodMetrics.map(m => m.memoryMb))" :key="'pm'+tick.label">
-                        <line :x1="dpChartPad.left" :y1="tick.y" :x2="dpChartW - dpChartPad.right" :y2="tick.y" class="dp-grid-line" />
-                        <text :x="dpChartPad.left - 4" :y="tick.y + 3" class="dp-axis-label" text-anchor="end">{{ tick.label }}</text>
-                      </template>
-                      <path :d="dpAreaPath(mockedPodMetrics.map(m => m.memoryMb))" class="dp-area dp-mem" />
-                      <path :d="dpLinePath(mockedPodMetrics.map(m => m.memoryMb))" class="dp-line dp-mem" />
-                      <line :x1="mockMetricsMarkerX(mockedPodMetrics.map(m => m.timestamp))" y1="0" :x2="mockMetricsMarkerX(mockedPodMetrics.map(m => m.timestamp))" :y2="dpChartH - dpChartPad.bottom" class="apm-marker" />
-                    </svg>
-                  </div>
-                </div>
-
-                <div class="apm-summary" style="margin-top: 8px">
-                  <div class="apm-stat">
-                    <div class="apm-stat-label">Avg CPU</div>
-                    <div class="apm-stat-value">{{ (mockedPodMetrics.reduce((s, m) => s + m.cpu, 0) / Math.max(mockedPodMetrics.length, 1)).toFixed(1) }}%</div>
-                  </div>
-                  <div class="apm-stat">
-                    <div class="apm-stat-label">Peak CPU</div>
-                    <div class="apm-stat-value" :class="{ 'apm-stat-error': Math.max(...mockedPodMetrics.map(m => m.cpu)) > 80 }">{{ Math.max(...mockedPodMetrics.map(m => m.cpu)).toFixed(1) }}%</div>
-                  </div>
-                  <div class="apm-stat">
-                    <div class="apm-stat-label">Avg Memory</div>
-                    <div class="apm-stat-value">{{ Math.round(mockedPodMetrics.reduce((s, m) => s + m.memoryMb, 0) / Math.max(mockedPodMetrics.length, 1)) }} MB</div>
-                  </div>
-                  <div class="apm-stat">
-                    <div class="apm-stat-label">Peak Memory</div>
-                    <div class="apm-stat-value">{{ Math.max(...mockedPodMetrics.map(m => m.memoryMb)) }} MB</div>
-                  </div>
-                </div>
-
-                <!-- ── Node Metrics ── -->
-                <div class="metrics-node-header">
-                  <span class="dp-section-title">Node Metrics</span>
-                  <span class="dp-section-meta mono">{{ expandedRowData?.host_name || 'node-unknown' }} &middot; {{ mockedNodeMetrics.cpuCores }} cores &middot; {{ mockedNodeMetrics.memoryTotalGb }} GB</span>
-                </div>
-
-                <div class="metrics-charts">
-                  <div class="metrics-chart-panel">
-                    <div class="dp-chart-title">Node CPU (%)</div>
-                    <svg :viewBox="`0 0 ${dpChartW} ${dpChartH}`" preserveAspectRatio="none" class="dp-chart-svg">
-                      <template v-for="tick in dpYTicks(mockedNodeMetrics.timeseries.map(m => m.cpu))" :key="'nc'+tick.label">
-                        <line :x1="dpChartPad.left" :y1="tick.y" :x2="dpChartW - dpChartPad.right" :y2="tick.y" class="dp-grid-line" />
-                        <text :x="dpChartPad.left - 4" :y="tick.y + 3" class="dp-axis-label" text-anchor="end">{{ tick.label }}</text>
-                      </template>
-                      <path :d="dpAreaPath(mockedNodeMetrics.timeseries.map(m => m.cpu))" class="dp-area dp-node-cpu" />
-                      <path :d="dpLinePath(mockedNodeMetrics.timeseries.map(m => m.cpu))" class="dp-line dp-node-cpu" />
-                      <line :x1="mockMetricsMarkerX(mockedNodeMetrics.timeseries.map(m => m.timestamp))" y1="0" :x2="mockMetricsMarkerX(mockedNodeMetrics.timeseries.map(m => m.timestamp))" :y2="dpChartH - dpChartPad.bottom" class="apm-marker" />
-                    </svg>
-                  </div>
-                  <div class="metrics-chart-panel">
-                    <div class="dp-chart-title">Node Memory (MB)</div>
-                    <svg :viewBox="`0 0 ${dpChartW} ${dpChartH}`" preserveAspectRatio="none" class="dp-chart-svg">
-                      <template v-for="tick in dpYTicks(mockedNodeMetrics.timeseries.map(m => m.memoryMb))" :key="'nm'+tick.label">
-                        <line :x1="dpChartPad.left" :y1="tick.y" :x2="dpChartW - dpChartPad.right" :y2="tick.y" class="dp-grid-line" />
-                        <text :x="dpChartPad.left - 4" :y="tick.y + 3" class="dp-axis-label" text-anchor="end">{{ tick.label }}</text>
-                      </template>
-                      <path :d="dpAreaPath(mockedNodeMetrics.timeseries.map(m => m.memoryMb))" class="dp-area dp-node-mem" />
-                      <path :d="dpLinePath(mockedNodeMetrics.timeseries.map(m => m.memoryMb))" class="dp-line dp-node-mem" />
-                      <line :x1="mockMetricsMarkerX(mockedNodeMetrics.timeseries.map(m => m.timestamp))" y1="0" :x2="mockMetricsMarkerX(mockedNodeMetrics.timeseries.map(m => m.timestamp))" :y2="dpChartH - dpChartPad.bottom" class="apm-marker" />
-                    </svg>
-                  </div>
-                </div>
-
-                <div class="apm-summary" style="margin-top: 8px">
-                  <div class="apm-stat">
-                    <div class="apm-stat-label">CPU Cores</div>
-                    <div class="apm-stat-value">{{ mockedNodeMetrics.cpuCores }}</div>
-                  </div>
-                  <div class="apm-stat">
-                    <div class="apm-stat-label">Load Avg</div>
-                    <div class="apm-stat-value mono">{{ mockedNodeMetrics.loadAvg.join(' / ') }}</div>
-                  </div>
-                  <div class="apm-stat">
-                    <div class="apm-stat-label">Total RAM</div>
-                    <div class="apm-stat-value">{{ mockedNodeMetrics.memoryTotalGb }} GB</div>
-                  </div>
-                  <div class="apm-stat">
-                    <div class="apm-stat-label">Uptime</div>
-                    <div class="apm-stat-value">{{ mockedNodeMetrics.uptimeDays }}d</div>
-                  </div>
-                </div>
-
-                <div class="metrics-mock-note text-muted">Metrics are mocked for demo purposes</div>
-              </div>
-            </template>
-
-            <!-- ═══ ATTRIBUTES TAB (full width) ═══ -->
-            <template v-if="expandedTab === 'attributes'">
-              <!-- Span attributes -->
-              <template v-if="expandedRowData || activeSpanNode">
-                <div class="attr-tab-section">
-                  <div class="attr-tab-header">Span Attributes</div>
-                  <div class="attr-tab-table">
-                    <div v-for="(value, key) in getFilteredAttrs(activeSpanNode ? JSON.stringify(activeSpanNode.attributes || {}) : (expandedRowData?.attributes || '{}'))" :key="key" class="attr-tab-row" @click.stop="addFilter(`attributes.${key}`, String(value))">
-                      <span class="attr-tab-k mono">{{ key }}</span>
-                      <span class="attr-tab-v mono">{{ typeof value === 'object' ? JSON.stringify(value) : value }}</span>
-                      <span class="attr-tab-action">&#xBB;</span>
-                    </div>
-                  </div>
-                </div>
-                <div v-if="Object.keys(getFilteredAttrs(activeSpanNode ? JSON.stringify(activeSpanNode.attributes || {}) : (expandedRowData?.attributes || '{}'))).length === 0" class="attr-tab-empty">No attributes found.</div>
-              </template>
-            </template>
-
-            <template v-if="expandedTab === 'context'">
-              <aside class="investigation-rail">
-                <div v-if="!inspectedLog" class="ir-eyebrow">Investigation context</div>
-                <h3 v-if="!inspectedLog">{{ activeSpanNode?.service_name || expandedRowData?.service_name || modalLogEntry?.service_name || 'Selected event' }}</h3>
-                <div v-if="expandedTrace || traceLogs.length" class="ir-summary">
-                  <span v-if="expandedTrace"><b>{{ expandedTrace.span_count }}</b> spans</span>
-                  <span v-if="expandedTrace"><b>{{ expandedTrace.services.length }}</b> services</span>
-                  <span v-if="traceLogs.length"><b>{{ traceLogs.length }}</b> trace events</span>
-                </div>
-                <div class="ir-actions">
-                  <router-link v-if="!inspectedLog && (expandedRowData?.trace_id || modalLogEntry?.trace_id)" :to="`/trace/${expandedRowData?.trace_id || modalLogEntry?.trace_id}`" class="ir-primary">Open full trace</router-link>
-                  <button class="ir-action" @click="openServiceContext">Open service health</button>
-                  <button v-if="!inspectedLog || features.sre_agent" class="ir-action" @click="openInvestigationContext">Investigate with AI</button>
-                </div>
-                <section class="ir-section">
-                  <div class="ir-section-title">{{ inspectedLog ? 'Surrounding logs' : 'Correlated signals' }}</div>
-                  <template v-if="modalLogEntry">
-                    <!-- The surrounding-logs query is scoped by whichever identity
-                         attributes are picked here. Without a picker the action
-                         had nothing to filter on and silently did nothing. -->
-                    <p class="ir-hint">Choose which fields must match this log.</p>
-                    <div class="ir-chips">
-                      <button
-                        v-for="attr in getContextStreamAttrs(modalLogEntry)"
-                        :key="attr.id"
-                        class="ir-chip"
-                        :class="{ on: contextStreamSelectedAttrs.has(attr.id) }"
-                        :aria-pressed="contextStreamSelectedAttrs.has(attr.id)"
-                        @click.stop="toggleContextAttr(attr.id)"
-                      >
-                        <span class="ir-chip-k">{{ attr.label }}</span>
-                        <span class="ir-chip-v">{{ attr.value }}</span>
-                      </button>
-                    </div>
+              <section class="ir-section">
+                <div class="ir-section-title">{{ inspectedLog ? 'Surrounding logs' : 'Correlated signals' }}</div>
+                <template v-if="modalLogEntry">
+                  <!-- The surrounding-logs query is scoped by whichever identity
+                       attributes are picked here. Without a picker the action
+                       had nothing to filter on and silently did nothing. -->
+                  <p class="ir-hint">Choose which fields must match this log.</p>
+                  <div class="ir-chips">
                     <button
-                      class="ir-primary ir-stream-btn"
-                      :disabled="contextStreamSelectedAttrs.size === 0"
-                      :title="contextStreamSelectedAttrs.size === 0 ? 'Select at least one attribute above' : ''"
-                      @click="openContextStream(modalLogEntry)"
-                    >Show surrounding logs</button> <span class="ir-hint">{{ contextStreamRadiusLabel }}</span>
-                  </template>
-                  <button v-else-if="traceLogs.length" class="ir-link" @click="expandedTab = null">Review {{ traceLogs.length }} trace log events</button>
-                  <p v-else class="ir-empty">No correlated log events were collected for this selection.</p>
-                </section>
-                <section v-if="expandedTrace?.services.length" class="ir-section">
-                  <div class="ir-section-title">Request path</div>
-                  <div class="ir-service-list"><span v-for="service in expandedTrace.services" :key="service">{{ service }}</span></div>
-                </section>
-              </aside>
-            </template>
-
+                      v-for="attr in getContextStreamAttrs(modalLogEntry)"
+                      :key="attr.id"
+                      class="ir-chip"
+                      :class="{ on: contextStreamSelectedAttrs.has(attr.id) }"
+                      :aria-pressed="contextStreamSelectedAttrs.has(attr.id)"
+                      @click.stop="toggleContextAttr(attr.id)"
+                    >
+                      <span class="ir-chip-k">{{ attr.label }}</span>
+                      <span class="ir-chip-v">{{ attr.value }}</span>
+                    </button>
+                  </div>
+                  <button
+                    class="ir-primary ir-stream-btn"
+                    :disabled="contextStreamSelectedAttrs.size === 0"
+                    :title="contextStreamSelectedAttrs.size === 0 ? 'Select at least one attribute above' : ''"
+                    @click="openContextStream(modalLogEntry)"
+                  >Show surrounding logs</button> <span class="ir-hint">{{ contextStreamRadiusLabel }}</span>
+                </template>
+                <button v-else-if="traceLogs.length" class="ir-link" @click="expandedTab = 'events'">Review {{ traceLogs.length }} trace {{ traceLogs.length === 1 ? 'event' : 'events' }}</button>
+                <p v-else class="ir-empty">No correlated log events were collected for this selection.</p>
+              </section>
+              <section v-if="expandedTrace?.services.length" class="ir-section">
+                <div class="ir-section-title">Services in this trace</div>
+                <div class="ir-service-list">
+                  <router-link v-for="service in expandedTrace.services" :key="service" :to="'/services/' + encodeURIComponent(service)">{{ service }}</router-link>
+                </div>
+              </section>
+            </aside>
           </div>
         </div>
       </div>

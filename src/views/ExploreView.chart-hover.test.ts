@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import source from './ExploreView.vue?raw'
+import { nearestMinute } from '../lib/traceInspector'
 
 describe('Explore detail chart hover', () => {
-  it('keeps the hover state when the pointer stays on the same bucket and chart', () => {
-    const handler = source.slice(source.indexOf('function dpChartMouseMove('), source.indexOf('function dpChartMouseLeave('))
-    const guard = handler.indexOf('if (chartHover.value?.bucketIdx === idx && chartHover.value.chartType === chartType) return')
-    expect(guard).toBeGreaterThan(-1)
-    expect(guard).toBeLessThan(handler.indexOf('chartHover.value = { bucketIdx: idx, chartType }'))
+  it('keeps the same cursor within a bucket and respects gaps in the service data', () => {
+    const times = [0, 60_000, 240_000]
+    expect(nearestMinute(times, 40_000)).toBe(1)
+    expect(nearestMinute(times, 100_000)).toBe(1)
+    expect(nearestMinute(times, 170_000)).toBe(2)
+    expect(nearestMinute(times, -1)).toBe(0)
+    expect(nearestMinute(times, 300_000)).toBe(2)
   })
 })

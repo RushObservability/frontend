@@ -97,6 +97,7 @@ describe('trace waterfall', () => {
   it('labels a span by route, then name, then id', () => {
     expect(spanOperation(span({ span_id: 'a', timestamp: '', http_method: 'GET', http_path: '/x' }))).toBe('GET /x')
     expect(spanOperation(span({ span_id: 'b', timestamp: '', attributes: { name: 'query' } }))).toBe('query')
+    expect(spanOperation(span({ span_id: 'c', timestamp: '', http_path: '/', span_name: 'auth.check' }))).toBe('auth.check')
     expect(spanOperation(span({ span_id: 'abcdef123456', timestamp: '' }))).toBe('abcdef12')
   })
 
@@ -149,6 +150,14 @@ describe('trace waterfall', () => {
 describe('trace error insights', () => {
   const failing = (i: number, path = '/checkout') =>
     span({ span_id: `s${i}`, timestamp: '2026-01-01 10:00:00.000000000', service_name: 'api', http_method: 'POST', http_path: path, http_status_code: 503 })
+
+  it('includes HTTP client errors and names failed operations without inventing a status code', () => {
+    const base = { timestamp: '2026-01-01 10:00:00.000000000' }
+    expect(errorSpanInsights([
+      span({ ...base, span_id: 's', http_status_code: 403, http_method: 'GET', http_path: '/health' }),
+      span({ ...base, span_id: 't', http_status_code: 0, span_name: 'db.read', status: 'ERROR' }),
+    ])).toEqual(['Error in svc: GET /health returned 403', 'Error in svc: db.read failed'])
+  })
 
   it('keeps the one-line-per-span text when nothing repeats', () => {
     const spans = [failing(1, '/a'), span({ span_id: 'ok', timestamp: '2026-01-01 10:00:00.000000000' }), failing(2, '/b')]
