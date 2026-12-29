@@ -12,7 +12,9 @@ import { stopPollingTasks } from './usePollingTask'
 // The active tenant is stored by NAME (not UUID) because that's what the
 // X-Rush-Tenant header uses and what ClickHouse data has in the tenant_id column.
 const activeTenant = ref<string>('default')
-const tenants = ref<Tenant[]>([])
+type TenantChoice = Pick<Tenant, 'name' | 'signals'>
+const tenants = ref<TenantChoice[]>([])
+const GUEST_TENANT_KEY = 'rush_guest_tenant'
 const loaded = ref(false)
 // A `?tenant=` switch reloads the page, so its notice is carried in sessionStorage.
 const LINK_SWITCHED_TENANT_KEY = 'rush_link_tenant_switched'
@@ -57,6 +59,22 @@ watch(storageUserId, (userId) => {
   const key = userScopedStorageKey('active-tenant', userId)
   try { activeTenant.value = key ? (localStorage.getItem(key) || 'default') : 'default' } catch { activeTenant.value = 'default' }
 }, { immediate: true, flush: 'sync' })
+
+// A guest has no account storage. Revalidate the per-tab choice on each visit.
+export function setGuestTenants(choices: TenantChoice[]): void {
+  if (loaded.value && !choices.some(t => t.name === activeTenant.value)) {
+    // Drop the mounted view before fetching data for a different tenant.
+    window.location.reload()
+    return
+  }
+  tenants.value = [...choices].sort((a, b) => a.name.localeCompare(b.name))
+  if (loaded.value) return
+  let previous: string | null = globalThis.history?.state?.[GUEST_TENANT_KEY] ?? null
+  try { previous ??= sessionStorage.getItem(GUEST_TENANT_KEY) } catch { /* storage is optional */ }
+  activeTenant.value = choices.find(t => t.name === previous)?.name
+    ?? choices.find(t => t.name === 'default')?.name ?? tenants.value[0]?.name ?? 'default'
+  loaded.value = true
+}
 
 // The app shell and the router guard both need the list during startup;
 // share one request between them.
@@ -107,7 +125,13 @@ function persistActiveTenant(name: string): void {
   clearTenantScopedStorage(activeTenant.value)
   activeTenant.value = name
   const key = userScopedStorageKey('active-tenant')
-  try { if (key) localStorage.setItem(key, name) } catch { /* storage may be unavailable */ }
+  try {
+    if (key) localStorage.setItem(key, name)
+    else sessionStorage.setItem(GUEST_TENANT_KEY, name)
+  } catch {
+    // Keep a guest switch across the reload even when session storage is blocked.
+    if (!key) window.history.replaceState({ ...window.history.state, [GUEST_TENANT_KEY]: name }, '')
+  }
 }
 
 function setTenant(name: string): void {
@@ -121,7 +145,7 @@ export type LinkedTenantOutcome = 'current' | 'switched' | 'denied' | 'unavailab
 
 /**
  * Honor a tenant named in a link (`?tenant=<name>`). Only tenants in the
- * signed-in user's own tenant list are accepted; the server filters that list
+ * current tenant list are accepted; the server filters that list
  * to the tenants the user can access. On `switched` the caller must reload so
  * every request uses the new tenant.
  */

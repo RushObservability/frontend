@@ -144,7 +144,7 @@ function formatDate(ts: string): string {
     <div v-else-if="filteredDeploys.length === 0 && !showForm" class="empty-state card">
       <div class="empty-state-icon">&#9654;</div>
       <div>No deploys recorded</div>
-      <div class="text-secondary" style="font-size: 11px">Record one to see it on timeseries widgets</div>
+      <div v-if="canWrite" class="text-secondary" style="font-size: 11px">Record one to see it on timeseries widgets</div>
     </div>
 
     <div v-for="deploy in filteredDeploys" :key="deploy.id" class="deploy-card card fade-in">

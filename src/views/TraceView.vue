@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAuth } from '../composables/useAuth'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import TraceInspector from '../components/TraceInspector.vue'
@@ -10,6 +11,7 @@ import { errorSpanInsights, formatSpanDuration, isSpanError, serviceColor, spanO
 import { parseUtcTimestamp } from '../lib/utcTimestamp'
 import type { NotebookCellDraft, RumTraceSession, SpanNode, TraceResponse } from '../types'
 
+const { isGuest } = useAuth()
 const props = defineProps<{ traceId: string }>()
 const router = useRouter()
 const route = useRoute()
@@ -49,7 +51,7 @@ async function loadTrace() {
 
 onMounted(() => {
   void loadTrace()
-  if (features.value.rum !== false) {
+  if (!isGuest.value && features.value.rum !== false) {
     api.rumTraceSession(props.traceId).then(session => { rumSession.value = session }).catch(() => { /* most traces have no session */ })
   }
 })

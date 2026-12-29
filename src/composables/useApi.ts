@@ -169,7 +169,20 @@ import type {
 
 const API_BASE = '/api/v1'
 
+interface GuestSession {
+  guest: true
+  user: null
+  tenants?: Pick<Tenant, 'name' | 'signals'>[]
+}
+
+export interface GuestAccess {
+  guest_access: boolean
+  tenant_mode: 'selected' | 'all'
+  allowed_tenants: string[]
+}
+
 interface AuthResponse {
+  guest?: false
   user: AuthUser
   session?: {
     activity_interval_seconds?: number
@@ -321,6 +334,8 @@ async function executeApiRequest<T>(path: string, requestOptions?: ApiRequestOpt
   }
 
   const headers = requestHeaders(options?.headers, tenant)
+  // Discover the allowed tenants before selecting one. The default may be private.
+  if (path === '/auth/me' && !storageUserId.value) delete headers['X-Rush-Tenant']
   const sent = new Headers(headers)
   const workload = sent.get('X-Rush-Workload') || 'interactive'
   // The source can change the server's pool and time-window answer, so it keys the cache too.
@@ -1820,12 +1835,12 @@ export function useApi() {
     await request('/auth/logout', { method: 'POST' })
   }
 
-  async function getMe(activity = false): Promise<AuthResponse> {
+  async function getMe(activity = false): Promise<AuthResponse | GuestSession> {
     return activity
       // The heartbeat only renews the session cookie. It must not abort the
       // searches started by the same user interaction that triggered it.
       ? await request<AuthResponse>('/auth/activity', { method: 'POST', invalidatesAnalytics: false })
-      : await request<AuthResponse>('/auth/me')
+      : await request<AuthResponse | GuestSession>('/auth/me')
   }
 
   async function getPasswordPolicy(): Promise<PasswordPolicySettings> {
@@ -2060,6 +2075,10 @@ export function useApi() {
     return await request(`/monitors/${encodePathSegment(id)}/events`)
   }
 
+  async function previewSavedMonitor(id: string, lookbackSecs: number): Promise<MonitorPreview> {
+    return request(`/monitors/${encodePathSegment(id)}/preview?lookback_secs=${lookbackSecs}`)
+  }
+
   async function previewMonitor(config: Record<string, unknown>, signal?: AbortSignal): Promise<MonitorPreview> {
     const {
       type,
@@ -2155,6 +2174,14 @@ export function useApi() {
       method: 'PUT',
       body: JSON.stringify(defaultTenant === undefined ? { enabled } : { enabled, default_tenant: defaultTenant }),
     })
+  }
+
+  async function getGuestAccess(): Promise<GuestAccess> {
+    return request('/settings/guest-access')
+  }
+
+  async function setGuestAccess(enabled: boolean, scope?: Pick<GuestAccess, 'tenant_mode' | 'allowed_tenants'>): Promise<GuestAccess> {
+    return request('/settings/guest-access', { method: 'PUT', body: JSON.stringify({ enabled, ...scope }) })
   }
 
   async function setExploreDefault(value: ExploreDefault): Promise<{ explore_default: ExploreDefault }> {
@@ -2480,8 +2507,8 @@ export function useApi() {
     listUsers, createUser, deleteUser, changeUserPassword, toggleUser, parseQuery, parsePromql,
     listInvestigationSessions, getInvestigationSession, deleteInvestigationSession, listInvestigationTemplates,
     bubbleUp,
-    listMonitors, getMonitor, createMonitor, updateMonitor, deleteMonitor, listMonitorEvents, previewMonitor, forecastSeries, muteMonitor, unmuteMonitor, monitorAutocomplete, monitorSuggest,
-    getRuntimeConfig, setExploreDefault, setExportMaxRows, getQueryLimits, setQueryLimits, getSreAgentSettings, setSreAgentSettings, getSreAgentModels, getSreAgentOptions, setSreAgentEnabled, setSreAgentTenantAccess, listLlmProviders, createLlmProvider, updateLlmProvider, deleteLlmProvider, discoverLlmModels, listLlmModels, createLlmModel, updateLlmModel, deleteLlmModel, setDeployMarkersEnabled, setRumEnabled, getCloudwatchSetting, setCloudwatchSetting, exportExplore,
+    listMonitors, getMonitor, createMonitor, updateMonitor, deleteMonitor, listMonitorEvents, previewMonitor, previewSavedMonitor, forecastSeries, muteMonitor, unmuteMonitor, monitorAutocomplete, monitorSuggest,
+    getRuntimeConfig, getGuestAccess, setGuestAccess, setExploreDefault, setExportMaxRows, getQueryLimits, setQueryLimits, getSreAgentSettings, setSreAgentSettings, getSreAgentModels, getSreAgentOptions, setSreAgentEnabled, setSreAgentTenantAccess, listLlmProviders, createLlmProvider, updateLlmProvider, deleteLlmProvider, discoverLlmModels, listLlmModels, createLlmModel, updateLlmModel, deleteLlmModel, setDeployMarkersEnabled, setRumEnabled, getCloudwatchSetting, setCloudwatchSetting, exportExplore,
     listMetricFirewall, previewMetricFirewall, createMetricFirewall, updateMetricFirewall, deleteMetricFirewall,
     previewTraceSampling, traceSamplingOptions, getTraceSamplingDraft, saveTraceSamplingDraft,
   }

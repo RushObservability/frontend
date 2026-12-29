@@ -60,7 +60,7 @@ const { entries: exploreHistory, push: pushHistory, remove: removeHistory, clear
 const router = useRouter()
 const route = useRoute()
 const api = useApi()
-const { isAdmin, isAuthenticated } = useAuth()
+const { isAdmin, isAuthenticated, isGuest } = useAuth()
 const { features } = useFeatures()
 
 const selectedPreset = useTimeRangePreference()
@@ -261,7 +261,7 @@ function customLogCell(entry: LogEntry, field: string): string {
 // the APM/Logs toggle and force the Logs view. The tenant list (with signals)
 // loads asynchronously, so react to it changing too.
 const { activeTenant, apmEnabled, loadTenants: loadTenantSignals, loaded: tenantsLoaded } = useTenant()
-if (!tenantsLoaded.value) loadTenantSignals()
+if (!isGuest.value && !tenantsLoaded.value) loadTenantSignals()
 
 // ═══ Live mode ═══
 const liveMode = ref(false)
@@ -1264,7 +1264,7 @@ async function search(opts?: { skipHistory?: boolean }) {
   const searchParam = searchText.value || undefined
 
   syncUrlState()
-  if (!opts?.skipHistory && !alertScope.value && !serviceTagScope.value && (activeFilters.length > 0 || searchParam)) {
+  if (!isGuest.value && !opts?.skipHistory && !alertScope.value && !serviceTagScope.value && (activeFilters.length > 0 || searchParam)) {
     pushHistory({
       filters: activeFilters,
       groupBy: groupByField.value || undefined,
@@ -3364,6 +3364,7 @@ function removeNlChip(chip: NlChip) {
 }
 
 async function callLlmParse() {
+  if (isGuest.value) return
   if (!nlInput.value.trim() || nlLoading.value) return
   nlLoading.value = true
   try {
@@ -4117,7 +4118,7 @@ watch([() => route.query.mode, () => route.query.log_view], ([mode, id]) => {
           @keydown="onNlKeydown"
         />
         <button
-          v-if="nlMode && !nlLoading && nlInput.trim() && nlConfidence < 0.65"
+          v-if="!isGuest && nlMode && !nlLoading && nlInput.trim() && nlConfidence < 0.65"
           class="nl-ai-btn"
           @click="callLlmParse"
           title="Let AI parse this query"
@@ -4674,7 +4675,7 @@ watch([() => route.query.mode, () => route.query.log_view], ([mode, id]) => {
         >
           <template #action>
             <button v-if="spanModeFallback" type="button" class="btn btn-sm" @click="tracesOnly = false">Show matching spans</button>
-            <QueryDiagnosis v-if="exploreDiagnosticRequest && !searching && !api.error.value" :request="exploreDiagnosticRequest" />
+            <QueryDiagnosis v-if="!isGuest && exploreDiagnosticRequest && !searching && !api.error.value" :request="exploreDiagnosticRequest" />
           </template>
         </ExploreResultsState>
 
@@ -4844,7 +4845,7 @@ watch([() => route.query.mode, () => route.query.log_view], ([mode, id]) => {
         <!-- ═══ Log Table (Logs mode) ═══ -->
         <div v-else-if="viewMode === 'logs'" class="event-table card" :class="{ 'log-wrap-mode': logWordWrap, 'custom-log-layout': customLogLayout }">
           <ExploreResultsState v-if="!logEntries.length" mode="logs" :loading="false" :has-results="false" :hint="alertScope ? alertTelemetryHint : null">
-            <template #action><QueryDiagnosis v-if="exploreDiagnosticRequest && !searching && !api.error.value" :request="exploreDiagnosticRequest" /></template>
+            <template #action><QueryDiagnosis v-if="!isGuest && exploreDiagnosticRequest && !searching && !api.error.value" :request="exploreDiagnosticRequest" /></template>
           </ExploreResultsState>
           <template v-else>
             <!-- Log table header -->
@@ -5284,7 +5285,7 @@ watch([() => route.query.mode, () => route.query.log_view], ([mode, id]) => {
               <div class="kbd-section">
                 <div class="kbd-section-title">Actions</div>
                 <div class="kbd-row"><span class="kbd-keys"><kbd>r</kbd></span><span class="kbd-desc">Refresh / re-run search</span></div>
-                <div class="kbd-row"><span class="kbd-keys"><kbd>s</kbd> <kbd>⌘S</kbd></span><span class="kbd-desc">Save the current query</span></div>
+                <div v-if="!isGuest" class="kbd-row"><span class="kbd-keys"><kbd>s</kbd> <kbd>⌘S</kbd></span><span class="kbd-desc">Save the current query</span></div>
                 <div class="kbd-row"><span class="kbd-keys"><kbd>w</kbd></span><span class="kbd-desc">Toggle word wrap (logs)</span></div>
                 <div class="kbd-row"><span class="kbd-keys"><kbd>?</kbd></span><span class="kbd-desc">Toggle this shortcut overlay</span></div>
               </div>

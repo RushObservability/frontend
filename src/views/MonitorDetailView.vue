@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useAuth } from '../composables/useAuth'
 import { useApi } from '../composables/useApi'
 import { useFeatures } from '../composables/useFeatures'
 import { PanelCard, TablePanel, TimeSeriesPanel } from '../components/panels'
@@ -17,6 +18,7 @@ const props = defineProps<{
 }>()
 
 const api = useApi()
+const { canWrite } = useAuth()
 const { features } = useFeatures()
 const router = useRouter()
 const route = useRoute()
@@ -48,6 +50,10 @@ async function loadPreview() {
   previewLoading.value = true
   previewError.value = null
   try {
+    if (!canWrite.value) {
+      preview.value = await api.previewSavedMonitor(m.id, lookbackSecs.value)
+      return
+    }
     preview.value = await api.previewMonitor({
       ...m.query_config,
       ...(m.type === 'forecast' ? { type: m.type } : {}),
@@ -305,7 +311,7 @@ function closeDeleteConfirm() {
             </div>
           </div>
         </div>
-        <div class="detail-actions">
+        <div v-if="canWrite" class="detail-actions">
           <router-link :to="'/alerts/' + monitor.id + '/edit'" class="btn-detail btn-detail-secondary">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
             Edit

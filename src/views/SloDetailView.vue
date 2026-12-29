@@ -98,12 +98,12 @@ async function loadChartData(rethrow = false, signal?: AbortSignal) {
     chartError.value = null
   }
   try {
-    const windowMins = windowMinutes(slo.value.window_type)
+    const windowMins = chartSeconds.value / 60
     const now = new Date()
     const from = new Date(now.getTime() - windowMins * 60 * 1000).toISOString()
     const to = now.toISOString()
     // Pick interval based on window size
-    const interval = windowMins <= 60 ? '1m' : windowMins <= 1440 ? '5m' : windowMins <= 10080 ? '30m' : '1h'
+    const interval = windowMins <= 60 ? '1m' : windowMins <= 1440 ? '5m' : windowMins <= 10080 ? '15m' : '1h'
     chartBucketSeconds.value = intervalSeconds(interval)
     if (isMetricPromqlSlo.value) {
       const start = fromDateSeconds(from)
@@ -215,6 +215,16 @@ const budgetSeverity = computed(() => {
 
 const sloSourceLabel = computed(() => slo.value?.slo_type === 'metric' ? 'Metrics' : 'Spans')
 const sloRangeLabel = computed(() => slo.value ? windowLabel(slo.value.window_type) : '')
+const evaluationSeconds = computed(() => slo.value ? windowMinutes(slo.value.window_type) * 60 : 0)
+const chartSeconds = computed(() => Math.min(evaluationSeconds.value, features.value.max_time_range_secs ?? Infinity))
+const chartRangeLabel = computed(() => {
+  const seconds = chartSeconds.value
+  if (seconds === evaluationSeconds.value) return sloRangeLabel.value
+  if (seconds % 86400 === 0) return `${seconds / 86400}d`
+  if (seconds % 3600 === 0) return `${seconds / 3600}h`
+  if (seconds % 60 === 0) return `${seconds / 60}m`
+  return `${seconds}s`
+})
 const isTraceLatencySlo = computed(() => slo.value?.slo_type === 'trace' && slo.value.indicator_type === 'latency')
 const isAvailabilitySlo = computed(() => slo.value?.indicator_type === 'availability')
 const isMetricPromqlSlo = computed(() => slo.value?.slo_type === 'metric'
@@ -730,6 +740,9 @@ function referenceLineY(def: ChartDef, geo: Geo = geoSmall): number {
     />
 
     <!-- ═══ Charts ═══ -->
+    <p v-if="!showEdit && chartSeconds < evaluationSeconds" class="text-secondary" role="note">
+      Charts show the last {{ chartRangeLabel }} due to the query limit. Status and error budget cover {{ sloRangeLabel }}.
+    </p>
     <div
       v-if="!showEdit && isTraceLatencySlo && latencyThresholdMs !== null"
       class="sd-latency-objective"
@@ -756,7 +769,7 @@ function referenceLineY(def: ChartDef, geo: Geo = geoSmall): number {
         :description="hasAppliedMaintenance ? 'Raw signal trend for the rolling window, including maintenance.' : 'SLO evaluation trend for the current rolling window.'"
         :caption="chartCaption(key)"
         :source-label="sloSourceLabel"
-        :range-label="sloRangeLabel"
+        :range-label="chartRangeLabel"
         :series="chartPanelSeries(chartDefs[key])"
         :loading="chartLoading"
         :error="chartError"
@@ -943,7 +956,7 @@ function referenceLineY(def: ChartDef, geo: Geo = geoSmall): number {
             <div class="sd-chart-modal-head">
               <div class="sd-chart-modal-title">
                 {{ expandedDef.title }}
-                <span class="sd-chart-modal-sub mono">{{ slo.name }} &middot; {{ windowLabel(slo.window_type) }}</span>
+                <span class="sd-chart-modal-sub mono">{{ slo.name }} &middot; {{ chartRangeLabel }}</span>
               </div>
               <button class="sd-chart-modal-close" @click="closeChart" aria-label="Close">
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>

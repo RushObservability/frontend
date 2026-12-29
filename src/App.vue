@@ -24,6 +24,7 @@ onBeforeUnmount(apiAvailability.stop)
 const {
   user,
   isAuthenticated,
+  isGuest,
   isAdmin,
   sessionActivityIntervalMs,
   sessionIdleDeadlineMs,
@@ -53,6 +54,7 @@ const integrationNavigation = computed(() => integrationNavigationChildren(enabl
 const hasIntegrations = computed(() => enabledIntegrations.value.length > 0)
 const navigationGroups = computed(() => visibleNavigationGroups({
   isAdmin: isAdmin.value,
+  isGuest: isGuest.value,
   features: features.value,
   hasIntegrations: hasIntegrations.value,
   hasEntitlement: entitlement => hasAddonEntitlement(hasEntitlement, entitlement),
@@ -125,8 +127,17 @@ function onSessionActivity() {
   })
 }
 
+function refreshGuestAccess() {
+  if (isGuest.value && !usesBareLayout.value) {
+    // A 401 clears the session. Keep the current menu on transient failures.
+    void refreshSession(false).catch(() => {})
+  }
+}
+
 function onVisibilityChange() {
-  if (document.visibilityState === 'visible') void checkIdleDeadline()
+  if (document.visibilityState !== 'visible') return
+  if (isGuest.value) refreshGuestAccess()
+  else void checkIdleDeadline()
 }
 
 function toggleUserMenu() {
@@ -139,6 +150,7 @@ function toggleUserMenu() {
 function toggleTenantMenu() {
   tenantMenuOpen.value = !tenantMenuOpen.value
   userMenuOpen.value = false
+  if (tenantMenuOpen.value) refreshGuestAccess()
 }
 
 function selectTenant(id: string) {
@@ -164,6 +176,7 @@ onMounted(() => {
   document.addEventListener('pointerdown', onSessionActivity, { passive: true })
   document.addEventListener('wheel', onSessionActivity, { passive: true })
   document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('focus', refreshGuestAccess)
   stopSessionExpired = onSessionExpired(() => {
     userMenuOpen.value = false
     tenantMenuOpen.value = false
@@ -185,13 +198,15 @@ onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', onSessionActivity)
   document.removeEventListener('wheel', onSessionActivity)
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('focus', refreshGuestAccess)
   stopSessionExpired?.()
 })
 
 async function handleLogout() {
   userMenuOpen.value = false
+  const allowGuest = features.value.guest_access
   await logout()
-  router.push({ name: 'login' })
+  router.push({ name: allowGuest ? 'explore' : 'login' })
 }
 
 watch(theme, (t) => {
@@ -215,7 +230,7 @@ watch([theme, storageUserId], ([t, userId]) => {
 // The route guard already checks the session on protected pages.
 onMounted(() => {
   document.documentElement.setAttribute('data-theme', theme.value)
-  apiAvailability.start(router.isReady().then(() => !!user.value?.id))
+  apiAvailability.start(router.isReady().then(() => isGuest.value || !!user.value?.id))
 })
 
 // Load tenants whenever auth is (re)established — covers both a hard page load
@@ -256,8 +271,8 @@ watch(isAuthenticated, async (authed) => {
         <kbd>⌘ K</kbd>
       </button>
       <div class="topbar-right">
-        <div v-if="isAuthenticated && showSwitcher" class="tenant-menu-wrap">
-          <button class="tenant-menu-btn" @click="toggleTenantMenu" title="Switch tenant" aria-haspopup="menu" :aria-expanded="tenantMenuOpen">
+        <div v-if="isGuest || (isAuthenticated && showSwitcher)" class="tenant-menu-wrap">
+          <button class="tenant-menu-btn" @click="toggleTenantMenu" title="Switch tenant" :aria-label="isGuest ? `Switch tenant, current tenant ${activeTenantName}` : undefined" aria-haspopup="menu" :aria-expanded="tenantMenuOpen">
             <span class="tenant-status-dot" aria-hidden="true"></span>
             <span class="tenant-name">{{ activeTenantName }}</span>
             <svg class="tenant-chevron" :class="{ open: tenantMenuOpen }" width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
@@ -276,7 +291,7 @@ watch(isAuthenticated, async (authed) => {
               @click="selectTenant(t.name)"
             >
               <span class="tenant-dot" :class="{ visible: t.name === activeTenant }"></span>
-              <span class="tenant-item-name">{{ t.name }}</span>
+              <span class="tenant-item-name" :title="t.name">{{ t.name }}</span>
             </button>
           </div>
         </div>
@@ -284,11 +299,18 @@ watch(isAuthenticated, async (authed) => {
           <span class="tenant-status-dot" aria-hidden="true"></span>
           <span class="tenant-name">{{ activeTenantName || 'default' }}</span>
         </button>
+        <span v-if="isGuest" class="guest-mode" :title="`Read-only access to ${activeTenantName}`">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+            <path d="M1 8s2.6-4.5 7-4.5S15 8 15 8s-2.6 4.5-7 4.5S1 8 1 8Z"/><circle cx="8" cy="8" r="2.1"/>
+          </svg>
+          Read only
+        </span>
         <button class="theme-toggle" @click="toggleTheme" :title="theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'" :aria-label="theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'">
           <svg v-if="theme === 'dark'" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3.2"/><path d="M8 1.5v1.2M8 13.3v1.2M1.5 8h1.2M13.3 8h1.2M3.4 3.4l.9.9M11.7 11.7l.9.9M12.6 3.4l-.9.9M4.3 11.7l-.9.9"/></svg>
           <svg v-else viewBox="0 0 16 16" aria-hidden="true"><path d="M11.8 10.8A5.2 5.2 0 0 1 5.2 4.2 5.2 5.2 0 1 0 11.8 10.8Z"/></svg>
         </button>
         <div v-if="appEnv !== 'production'" class="env-badge">{{ appEnv }}</div>
+        <RouterLink v-if="isGuest" class="guest-sign-in" :to="{ name: 'login', query: { redirect: route.path } }">Sign in</RouterLink>
         <div v-if="isAuthenticated" class="user-menu-wrap" @keydown.esc.stop="userMenuOpen = false; userMenuButton?.focus()">
           <button ref="userMenuButton" class="user-menu-btn" @click="toggleUserMenu" :aria-expanded="userMenuOpen" aria-label="Open user menu">
             <span class="user-avatar">{{ user?.display_name?.charAt(0)?.toUpperCase() || user?.username?.charAt(0)?.toUpperCase() || '?' }}</span>
@@ -880,6 +902,9 @@ button {
 }
 
 .tenant-dropdown {
+  max-width: 320px;
+  max-height: min(420px, 65vh);
+  overflow-y: auto;
   position: absolute;
   top: calc(100% + 4px);
   right: 0;
@@ -1100,6 +1125,30 @@ button {
   align-items: center;
   gap: 18px;
   flex: 0 0 auto;
+}
+
+.guest-mode, .guest-sign-in {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.guest-mode { color: var(--text-secondary); }
+.guest-sign-in {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-md);
+  color: var(--text-primary);
+  font-weight: 600;
+  background: var(--bg-raised);
+}
+.guest-sign-in:hover { color: var(--accent); border-color: var(--accent); text-decoration: none; }
+@media (max-width: 540px) {
+  .topbar:has(.guest-mode) .logo-text { display: none; }
+  .topbar:has(.guest-mode) .tenant-name { display: block; max-width: 17vw; }
+  .topbar:has(.guest-mode) .tenant-dropdown { right: auto; left: -12px; max-width: 65vw; }
 }
 
 .tenant-menu-btn,

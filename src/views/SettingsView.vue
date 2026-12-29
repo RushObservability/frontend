@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useApi, type PasswordPolicy, type PasswordPolicySettings, type SessionTimeoutSettings } from '../composables/useApi'
+import { useApi, type GuestAccess, type PasswordPolicy, type PasswordPolicySettings, type SessionTimeoutSettings } from '../composables/useApi'
 import { useAuth } from '../composables/useAuth'
 import { useFeatures, type ExploreDefault } from '../composables/useFeatures'
 import { useTenant } from '../composables/useTenant'
@@ -38,7 +38,7 @@ const router = useRouter()
 const route = useRoute()
 const { user: currentUser } = useAuth()
 const { features, loadFeatures } = useFeatures()
-const { activeTenantName } = useTenant()
+const { activeTenantName, tenants: appTenants } = useTenant()
 
 // Whether an integration is enabled at the platform level (Helm chart / env →
 // /api/v1/features). Free integrations can only be toggled here when this is on;
@@ -190,7 +190,7 @@ function selectAgentSubtab(id: AgentSubtabId) {
 function agentSubtabMeta(id: AgentSubtabId): string {
   if (id === 'access') {
     return agentTenantMode.value === 'all'
-      ? `${enabledAgentTenants.value.length} enabled`
+      ? `${enabledTenants.value.length} enabled`
       : `${agentAllowedTenants.value.length} selected`
   }
   if (id === 'providers') return llmProviders.value.length ? `${llmProviders.value.length} connected` : 'Not configured'
@@ -251,6 +251,55 @@ function onHashChange() {
 }
 
 watch(() => route.hash, onHashChange)
+
+const guestAccess = ref(false)
+const guestPolicy = ref<GuestAccess | null>(null)
+const guestMode = ref<GuestAccess['tenant_mode']>('selected')
+const guestSelected = ref<string[]>([])
+const guestSaving = ref(false)
+const guestError = ref('')
+const guestSaved = ref('')
+const guestChoices = computed(() => tenants.value.length ? enabledTenants.value : appTenants.value)
+const guestNames = computed(() => guestMode.value === 'all' ? []
+  : guestChoices.value.filter(t => guestSelected.value.includes(t.name)).map(t => t.name).sort())
+const guestValid = computed(() => guestMode.value === 'all' || guestNames.value.length > 0)
+const guestChanged = computed(() => guestMode.value !== guestPolicy.value?.tenant_mode
+  || JSON.stringify(guestNames.value) !== JSON.stringify(guestPolicy.value?.allowed_tenants))
+
+function applyGuestPolicy(policy: GuestAccess) {
+  guestPolicy.value = policy
+  guestAccess.value = policy.guest_access
+  features.value.guest_access = policy.guest_access
+  guestMode.value = policy.tenant_mode
+  guestSelected.value = [...policy.allowed_tenants]
+}
+
+async function loadGuestAccess() {
+  guestError.value = ''
+  try {
+    applyGuestPolicy(await api.getGuestAccess())
+  } catch {
+    guestError.value = 'Couldn’t load guest access.'
+  }
+}
+
+async function saveGuestAccess(toggle: boolean) {
+  if (guestSaving.value || !guestPolicy.value) return
+  guestSaving.value = true
+  guestSaved.value = guestError.value = ''
+  try {
+    // Disabling must always work, even if a selected tenant has been removed.
+    const scope = toggle && !guestAccess.value ? undefined
+      : { tenant_mode: guestMode.value, allowed_tenants: guestNames.value }
+    applyGuestPolicy(await api.setGuestAccess(guestAccess.value, scope))
+    guestSaved.value = toggle ? (guestAccess.value ? 'Guest access enabled' : 'Guest access disabled') : 'Tenant access saved'
+  } catch (e) {
+    guestAccess.value = guestPolicy.value.guest_access
+    guestError.value = e instanceof Error ? e.message : 'Couldn’t update guest access.'
+  } finally {
+    guestSaving.value = false
+  }
+}
 
 const exploreDefault = ref<ExploreDefault>('apm')
 const exploreDefaultSaving = ref(false)
@@ -1835,6 +1884,9 @@ const changePasswordUsername = computed(() => {
 })
 
 const isAdmin = computed(() => currentUser.value?.role === 'admin')
+watch(() => isAdmin.value && features.value.guest_access !== undefined, available => {
+  if (available) void loadGuestAccess()
+}, { immediate: true })
 const changingOwnPassword = computed(() => changePasswordUserId.value === currentUser.value?.id)
 // Mirrors query-api: self-service changes and non-admin callers must re-enter the current password.
 const changePasswordNeedsCurrent = computed(() => changingOwnPassword.value || !isAdmin.value)
@@ -2386,7 +2438,7 @@ const agentBudgetSaving = ref(false)
 const agentBudgetSaved = ref(false)
 const agentBudgetError = ref<string | null>(null)
 
-const enabledAgentTenants = computed(() => tenants.value.filter(tenant => tenant.enabled))
+const enabledTenants = computed(() => tenants.value.filter(tenant => tenant.enabled))
 
 function toggleAgentTenant(tenantName: string) {
   agentAllowedTenants.value = agentAllowedTenants.value.includes(tenantName)
@@ -4244,6 +4296,56 @@ function formatDate(ts: string): string {
       class="section"
       role="tabpanel"
     >
+      <div v-if="isAdmin && features.guest_access !== undefined" class="set-card">
+        <div class="set-card-head">
+          <h2 class="card-title">Read-only guest access</h2>
+          <p class="card-desc">Guests can view telemetry, shared dashboards and the Respond section without signing in. Check team notebooks and telemetry for sensitive data before enabling access.</p>
+        </div>
+        <div class="set-row">
+          <div class="set-row-text">
+            <label for="guest-access" class="set-row-label">Allow guests to browse</label>
+            <p id="guest-access-help" class="set-row-desc">Guests can filter and inspect data. Editing, saving, exporting and administration require sign-in. Ingest permissions stay the same.</p>
+            <div v-if="guestError" role="alert" class="save-error">{{ guestError }}</div>
+          </div>
+          <div class="set-row-control">
+            <span v-if="guestSaving" role="status" class="text-muted">Saving…</span>
+            <label class="toggle" :title="guestAccess ? 'Enabled' : 'Disabled'">
+              <input id="guest-access" type="checkbox" role="switch" v-model="guestAccess"
+                aria-describedby="guest-access-help" :disabled="!guestPolicy || guestSaving || (!guestAccess && !guestValid)" @change="saveGuestAccess(true)" />
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+        </div>
+        <div v-if="guestPolicy" class="agent-access-policy guest-policy">
+          <div class="agent-access-modes" role="radiogroup" aria-label="Guest tenant access" @change="guestSaved = ''">
+            <label class="agent-access-mode" :class="{ active: guestMode === 'selected' }">
+              <input v-model="guestMode" name="guest-scope" type="radio" value="selected" :disabled="guestSaving" />
+              <span><strong>Selected tenants</strong><small>Choose one or more tenants below.</small></span>
+            </label>
+            <label class="agent-access-mode" :class="{ active: guestMode === 'all' }">
+              <input v-model="guestMode" name="guest-scope" type="radio" value="all" :disabled="guestSaving" />
+              <span><strong>All tenants</strong><small>Include current and future enabled tenants.</small></span>
+            </label>
+          </div>
+          <div v-if="guestMode === 'selected'" class="agent-tenant-list" role="group" aria-label="Tenants guests can browse" @change="guestSaved = ''">
+            <label v-for="tenant in guestChoices" :key="tenant.name" class="agent-tenant-row">
+              <input v-model="guestSelected" type="checkbox" :value="tenant.name" :disabled="guestSaving" />
+              <span class="agent-tenant-name" :title="tenant.name">{{ tenant.name }}</span>
+            </label>
+          </div>
+          <div class="agent-access-save">
+            <span v-if="!guestValid" class="text-muted" role="status">Select at least one enabled tenant.</span>
+            <span v-else-if="guestChanged" class="text-muted">Unsaved changes</span>
+            <span v-else-if="guestSaved" role="status" class="save-confirmation">{{ guestSaved }}</span>
+            <span v-else class="text-muted">{{ guestMode === 'all' ? 'All enabled tenants' : guestNames.length + ' selected' }}</span>
+            <button type="button" class="btn btn-primary" :disabled="guestSaving || !guestChanged || !guestValid" @click="saveGuestAccess(false)">
+              Save tenant access
+            </button>
+          </div>
+        </div>
+        <button v-else-if="guestError" type="button" class="btn" @click="loadGuestAccess">Retry</button>
+      </div>
+
       <div v-if="isAdmin && features.explore_default" class="set-card">
         <div class="set-card-head">
           <h2 class="card-title">Explore</h2>
@@ -4663,7 +4765,7 @@ function formatDate(ts: string): string {
             <p class="card-desc text-secondary">Choose which tenant contexts may start investigations or read saved sessions. This policy is enforced by query-api.</p>
           </div>
           <span v-if="agentEnabled" class="agent-access-count">
-            {{ agentTenantMode === 'all' ? `${enabledAgentTenants.length} tenants` : `${agentAllowedTenants.length} selected` }}
+            {{ agentTenantMode === 'all' ? `${enabledTenants.length} tenants` : `${agentAllowedTenants.length} selected` }}
           </span>
         </div>
         <div v-if="agentEnabled" class="agent-access-policy">
@@ -4678,12 +4780,12 @@ function formatDate(ts: string): string {
             </label>
           </div>
           <div v-if="agentTenantMode === 'selected'" class="agent-tenant-list">
-            <label v-for="tenant in enabledAgentTenants" :key="tenant.id" class="agent-tenant-row">
+            <label v-for="tenant in enabledTenants" :key="tenant.id" class="agent-tenant-row">
               <input type="checkbox" :checked="agentAllowedTenants.includes(tenant.name)" @change="toggleAgentTenant(tenant.name)" />
               <span class="agent-tenant-name">{{ tenant.name }}</span>
               <span v-if="tenant.name === activeTenantName" class="agent-tenant-current">current</span>
             </label>
-            <div v-if="enabledAgentTenants.length === 0" class="agent-tenant-empty">No enabled tenants are available.</div>
+            <div v-if="enabledTenants.length === 0" class="agent-tenant-empty">No enabled tenants are available.</div>
             <div v-else-if="agentAllowedTenants.length === 0" class="agent-tenant-warning">No tenants selected. The agent will remain unavailable everywhere.</div>
           </div>
           <div class="agent-access-save">

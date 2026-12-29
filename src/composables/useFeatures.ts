@@ -6,6 +6,8 @@ import { storageUserId } from './storageScope'
 export type ExploreDefault = 'apm' | 'logs' | 'rum'
 
 export interface Features {
+  guest_access: boolean
+  max_time_range_secs: number
   [key: string]: boolean | number | ExploreDefault
   explore_default: ExploreDefault
   sre_agent: boolean

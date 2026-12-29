@@ -25,7 +25,7 @@ const props = defineProps<{ id: string }>()
 
 const api = useApi()
 const defaultsApi = useApi()
-const { canWrite } = useAuth()
+const { canWrite, isGuest } = useAuth()
 const router = useRouter()
 const route = useRoute()
 const { active: tvMode, fullscreen, enter: enterTv, exit: exitTv, requestFullscreen } = useDashboardTv()
@@ -661,7 +661,7 @@ function widgetStyle(widget: Widget) {
           <svg v-if="!shareCopied" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6.5 5 9 2.5a3.2 3.2 0 0 1 4.5 4.5L11 9.5M5 6.5 2.5 9A3.2 3.2 0 0 0 7 13.5L9.5 11M5.5 10.5l5-5"/></svg>
           {{ shareCopied ? '✓ Link copied' : 'Share view' }}
         </button>
-        <button v-if="dashboard" class="share-btn" type="button" title="See earlier versions of this dashboard" @click="showHistory = true">
+        <button v-if="dashboard && !isGuest" class="share-btn" type="button" title="See earlier versions of this dashboard" @click="showHistory = true">
           <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 2.5v4h4M1.8 6a6.2 6.2 0 1 1 .6 5M8 4.5V8l2.5 1.5"/></svg>
           History
         </button>

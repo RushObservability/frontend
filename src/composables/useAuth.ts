@@ -1,12 +1,14 @@
 import { ref, computed, readonly } from 'vue'
 import type { AuthUser } from '../types'
 import { useApi } from './useApi'
+import { setGuestTenants } from './useTenant'
 import { advanceSessionGeneration, assertCurrentSession, getSessionGeneration, markSessionActive, onSessionExpired, reportSessionExpired } from './authSession'
 import { clearAllScopedStorage, setStorageUserId, storageUserId } from './storageScope'
 import { invalidateAnalyticsRequests } from '../lib/analyticsRequestCache'
 import { pausePollingTasks, resumePollingTasks, stopPollingTasks } from './usePollingTask'
 
 const user = ref<AuthUser | null>(null)
+const isGuest = ref(false)
 const checked = ref(false)
 const loading = ref(false)
 const sessionActivityIntervalMs = ref(5 * 60 * 1_000)
@@ -41,6 +43,7 @@ onSessionExpired(() => {
   stopPollingTasks()
   invalidateAnalyticsRequests({ userId: user.value?.id || storageUserId.value || undefined })
   user.value = null
+  isGuest.value = false
   sessionIdleDeadlineMs.value = null
   setStorageUserId(null)
   clearAllScopedStorage()
@@ -67,13 +70,22 @@ async function checkSession(): Promise<void> {
     try {
       const response = await getMe()
       if (generation !== getSessionGeneration()) return
-      user.value = response.user
-      applySessionPolicy(response.session, requestedAt)
-      setStorageUserId(user.value.id)
+      isGuest.value = response.guest === true
+      if (response.guest) {
+        user.value = null
+        sessionIdleDeadlineMs.value = null
+        setStorageUserId(null)
+        setGuestTenants(response.tenants ?? [{ name: 'default' }])
+      } else {
+        user.value = response.user
+        applySessionPolicy(response.session, requestedAt)
+        setStorageUserId(user.value.id)
+      }
       markSessionActive()
     } catch {
       if (generation !== getSessionGeneration()) return
       user.value = null
+      isGuest.value = false
       sessionIdleDeadlineMs.value = null
       setStorageUserId(null)
       clearAllScopedStorage()
@@ -102,6 +114,7 @@ async function login(username: string, password: string): Promise<void> {
   const res = await apiLogin(username, password)
   assertCurrentSession(generation)
   invalidateAnalyticsRequests()
+  isGuest.value = false
   user.value = res.user
   applySessionPolicy(res.session, requestedAt)
   setStorageUserId(res.user.id)
@@ -110,16 +123,24 @@ async function login(username: string, password: string): Promise<void> {
 }
 
 async function refreshSession(activity = true): Promise<void> {
-  if (!user.value || loggingOut) return
+  if ((!user.value && !isGuest.value) || loggingOut) return
   if (refreshPromise) return refreshPromise
-  const expectedUserId = user.value.id
+  const expectedUserId = user.value?.id
   const generation = getSessionGeneration()
 
   const operation = (async () => {
     try {
       const requestedAt = Date.now()
-      const response = await getMe(activity && supportsActivityEndpoint)
+      const response = await getMe(!isGuest.value && activity && supportsActivityEndpoint)
       if (generation !== getSessionGeneration() || user.value?.id !== expectedUserId) return
+      if (isGuest.value && response.guest) {
+        if (response.tenants) setGuestTenants(response.tenants)
+        return
+      }
+      if (response.guest) {
+        reportSessionExpired()
+        return
+      }
       if (!response.user?.id) throw new Error('Invalid session response')
       // A different tab may have replaced the shared cookie. Do not reuse the
       // mounted page or caches under a different identity.
@@ -177,6 +198,7 @@ export function useAuth() {
   return {
     user: readonly(user),
     isAuthenticated,
+    isGuest: readonly(isGuest),
     isAdmin,
     canWrite,
     checked: readonly(checked),

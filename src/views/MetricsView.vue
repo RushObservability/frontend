@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAuth } from '../composables/useAuth'
 import { ref, shallowRef, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useApi } from '../composables/useApi'
@@ -27,6 +28,7 @@ interface MetricsHistoryQuery {
   customRange?: { from: string; to: string }
 }
 
+const { isGuest } = useAuth()
 const { entries: metricsHistory, push: pushHistory, remove: removeHistory, clear: clearHistory } = useQueryHistory<MetricsHistoryQuery>('rush_metrics_history')
 
 const route = useRoute()
@@ -46,7 +48,7 @@ const api = {
 // is disabled for the active tenant. Load the tenant list (if needed) so we
 // know whether to show the "needs metrics" notice instead.
 const { metricsEnabled, loadTenants: loadTenantSignals, loaded: tenantsLoaded } = useTenant()
-if (!tenantsLoaded.value) loadTenantSignals()
+if (!isGuest.value && !tenantsLoaded.value) loadTenantSignals()
 
 // ═══ View mode ═══
 const viewMode = ref<'query' | 'explore'>('query')
@@ -227,7 +229,7 @@ async function executeQuery(opts?: { skipHistory?: boolean }) {
     suggestions.value = []
   }
 
-  if (!opts?.skipHistory && !alertEvent.value) {
+  if (!isGuest.value && !opts?.skipHistory && !alertEvent.value) {
     pushHistory({ query: query.value, timePreset: selectedPreset.value, customRange: customRange.value ?? undefined })
   }
 
@@ -343,6 +345,7 @@ const nlResult = ref('')
 const nlConfidence = ref(0)
 
 function enterNlMode() {
+  if (isGuest.value) return
   nlMode.value = true
   nlInput.value = ''
   nlResult.value = ''
@@ -680,6 +683,7 @@ watch([viewMode, activeTab, selectedPreset, customRange], ([mode], [previousMode
           />
           <!-- ✦ AI button overlaid inside textarea -->
           <button
+            v-if="!isGuest"
             class="nl-inline-btn"
             :class="{ active: nlMode }"
             @mousedown.prevent="toggleNlMode"
@@ -696,12 +700,13 @@ watch([viewMode, activeTab, selectedPreset, customRange], ([mode], [previousMode
             Clear
           </button>
           <button
-            v-if="query.trim()"
+            v-if="!isGuest && query.trim()"
             class="btn btn-alert"
             title="Create alert from this query"
             @click="createAlertFromQuery"
           >&#9888; Alert</button>
           <QueryHistory
+            v-if="!isGuest"
             :entries="metricsHistory ?? []"
             @load="loadHistoryEntry"
             @remove="removeHistory"
@@ -818,7 +823,7 @@ watch([viewMode, activeTab, selectedPreset, customRange], ([mode], [previousMode
       :empty-title="hasResults ? 'No samples returned' : 'Run a PromQL query'"
       :empty-message="hasResults ? (alertEvent ? alertTelemetryHint : 'Try another expression or a wider time range.') : 'Enter an expression above, then select Execute.'"
     >
-      <template v-if="matrixResults.length" #details>
+      <template v-if="!isGuest && matrixResults.length" #details>
         <div class="metric-series-actions" aria-label="Create an alert from a result series">
           <span class="metric-series-actions-label">Alert from series</span>
           <button
@@ -835,7 +840,7 @@ watch([viewMode, activeTab, selectedPreset, customRange], ([mode], [previousMode
           <span v-if="!loneMetricName(resultExpression)" class="text-muted">Uses the full query, including all returned series.</span>
         </div>
       </template>
-      <template v-if="diagnosticRequest && hasResults && !errorMsg && !matrixResults.length" #footer><QueryDiagnosis :request="diagnosticRequest" /></template>
+      <template v-if="!isGuest && diagnosticRequest && hasResults && !errorMsg && !matrixResults.length" #footer><QueryDiagnosis :request="diagnosticRequest" /></template>
     </TimeSeriesPanel>
 
     <!-- ═══ Table Tab ═══ -->
@@ -853,7 +858,7 @@ watch([viewMode, activeTab, selectedPreset, customRange], ([mode], [previousMode
       :empty-title="hasResults ? 'No rows returned' : 'Run a PromQL query'"
       :empty-message="hasResults ? (alertEvent ? alertTelemetryHint : 'Try another expression or adjust its label matchers.') : 'Enter an expression above, then select Execute.'"
     >
-      <template v-if="diagnosticRequest && hasResults && !errorMsg && !vectorResults.length" #footer><QueryDiagnosis :request="diagnosticRequest" /></template>
+      <template v-if="!isGuest && diagnosticRequest && hasResults && !errorMsg && !vectorResults.length" #footer><QueryDiagnosis :request="diagnosticRequest" /></template>
       <div class="result-table">
         <div class="result-table-row result-table-head" role="row">
           <div role="columnheader">Metric</div>

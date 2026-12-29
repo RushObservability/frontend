@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { useAuth } from '../composables/useAuth'
 import { useExploreDefault } from '../composables/useExploreDefault'
 
+const { isGuest } = useAuth()
 const { apmEnabled, rumEnabled } = useExploreDefault()
 
 defineProps<{
@@ -35,10 +37,10 @@ const emit = defineEmits<{
         <span aria-hidden="true"></span> Live
       </button>
       <div class="explore-icons" role="group" aria-label="Query actions">
-        <button v-if="viewMode !== 'rum'" type="button" class="query-action" aria-label="Export" title="Export" @click="emit('export')">
+        <button v-if="viewMode !== 'rum' && !isGuest" type="button" class="query-action" aria-label="Export" title="Export" @click="emit('export')">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3M12 3v12m-5-5 5 5 5-5"/></svg>
         </button>
-        <slot name="saved" />
+        <slot v-if="!isGuest" name="saved" />
         <button type="button" class="query-action" :class="{ copied: shareCopied && !shareDisabled }" :disabled="shareDisabled"
           aria-label="Share" :title="shareDisabled ? 'Queries containing credentials cannot be shared' : shareCopied ? 'Link copied' : 'Copy shareable link'"
           @click="emit('share')">
@@ -51,7 +53,7 @@ const emit = defineEmits<{
           </svg>
         </button>
         <span class="sr-only" role="status">{{ shareCopied && !shareDisabled ? 'Link copied' : '' }}</span>
-        <slot name="history" />
+        <slot v-if="!isGuest" name="history" />
         <button v-if="viewMode !== 'rum'" type="button" class="query-action" aria-label="View keyboard shortcuts" title="Keyboard shortcuts (?)" @click="emit('showShortcuts')">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M8 16h8"/></svg>
         </button>

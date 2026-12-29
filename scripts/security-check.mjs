@@ -122,7 +122,8 @@ for (const required of [
   'maskInteractionText: true',
   'captureQueryParams: false',
   'trackSessionReplay: false',
-  'beforeSend: sanitizeRumEvent',
+  'beforeSend: sanitizeRumEventForSession',
+  'canSendRum.value ? sanitizeRumEvent(event) : null',
 ]) {
   if (!mainSource.includes(required)) fail(`RUM privacy configuration is missing ${required}`)
 }

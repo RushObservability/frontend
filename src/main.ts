@@ -13,7 +13,8 @@
   }
 }
 
-import { createApp } from 'vue'
+import { computed, createApp, ref, watch } from 'vue'
+import { useAuth } from './composables/useAuth'
 import { installApplicationHealth } from './lib/applicationHealth'
 import App from './App.vue'
 import router from './router'
@@ -42,7 +43,20 @@ const applicationHealth = installApplicationHealth(app, router)
 
 // Explicit runtime opt-in also works with the standard prebuilt image.
 const rum = readRumConfiguration()
+const { isAuthenticated } = useAuth()
+// The built-in collector requires a session. A fatal mount error can prevent
+// session discovery altogether, so still try sending the buffered failure.
+const bootstrapFailed = ref(false)
+const canSendRum = computed(() => rum.endpoint !== '/api/v1/frontend/telemetry'
+  || isAuthenticated.value || bootstrapFailed.value)
 if (rum.enabled) {
+  if (canSendRum.value) startRum()
+  else watch(canSendRum, startRum, { once: true })
+}
+
+function startRum() {
+  const sanitizeRumEventForSession = (event: Parameters<typeof sanitizeRumEvent>[0]) =>
+    canSendRum.value ? sanitizeRumEvent(event) : null
   // @ts-ignore
   import('@rushobservability/rum-sdk').then(({ RushRUM }) => {
     RushRUM.init({
@@ -61,7 +75,7 @@ if (rum.enabled) {
       captureQueryParams: false,
       maskInteractionText: true,
       trackSessionReplay: false,
-      beforeSend: sanitizeRumEvent,
+      beforeSend: sanitizeRumEventForSession,
     })
     RushRUM.trackEvent('frontend_started', {
       startup_duration_ms: Math.round(performance.now()),
@@ -121,6 +135,7 @@ queueMicrotask(() => {
     app.use(router)
     app.mount('#app')
   } catch (error) {
+    bootstrapFailed.value = true
     applicationHealth.bootstrapFailed(error)
     throw error
   }

@@ -37,7 +37,19 @@ export interface NavigationGroup {
   submenus?: NavigationSubmenu[]
 }
 
+const guestRoutes = new Set([
+  'explore', 'explore-rum', 'trace', 'dashboards', 'dashboard', 'services',
+  'service-detail', 'metrics', 'profiles', 'noise-waste', 'telemetry-quality',
+  'alerts', 'monitor-detail', 'anomaly', 'anomaly-detail', 'slos', 'slo-detail',
+  'notebooks', 'notebook', 'deploys',
+])
+
+export function guestRoute(name: unknown): boolean {
+  return typeof name === 'string' && guestRoutes.has(name)
+}
+
 export interface NavigationContext {
+  isGuest?: boolean
   isAdmin: boolean
   features: Partial<Features>
   hasIntegrations: boolean
@@ -143,6 +155,7 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
 ]
 
 export function navigationItemVisible(item: NavigationItem, context: NavigationContext): boolean {
+  if (context.isGuest && !guestRoute(item.id)) return false
   if (item.adminOnly && !context.isAdmin) return false
   if (item.entitlement && !context.hasEntitlement?.(item.entitlement)) return false
   if (item.requiresIntegrations && !context.hasIntegrations) return false
