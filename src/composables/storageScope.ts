@@ -53,7 +53,7 @@ export function clearAllScopedStorage(): void {
       // tenant state and all other session data still get cleared.
       if (key.endsWith(':user:' + EXPLORE_DEFAULT_KEY) && key.split(':').length === 5) {
         const value = localStorage.getItem(key)
-        if (value === 'logs' || value === 'rum') continue
+        if (value === 'apm' || value === 'logs' || value === 'rum') continue
       }
       keys.push(key)
     }

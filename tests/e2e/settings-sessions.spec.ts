@@ -57,6 +57,39 @@ async function openSettings(page: Page, hash: string) {
   await mounted
 }
 
+test('admins can save the global Explore default and retry rejected changes', async ({ page }, testInfo) => {
+  await stubSettingsApi(page, 'admin')
+  let saved = 'apm'
+  let reject = true
+  let rum = false
+  await page.route('**/api/v1/features', route => route.fulfill({ json: { explore_default: saved, rum } }))
+  await page.route('**/api/v1/settings/explore-default', route => {
+    expect(route.request().method()).toBe('PUT')
+    if (reject) return route.fulfill({ status: 500, json: { error: 'Failed to save' } })
+    saved = route.request().postDataJSON().value
+    return route.fulfill({ json: { explore_default: saved } })
+  })
+  await openSettings(page, '#general')
+  const picker = page.getByRole('combobox', { name: 'Global Explore default' })
+  const save = page.getByRole('button', { name: 'Save default', exact: true })
+  await expect(picker.locator('option')).toHaveText(['APM', 'Logs'])
+  await expect(save).toBeDisabled()
+  await picker.selectOption('logs')
+  await save.click()
+  await expect(page.locator('#panel-general [role=alert]')).toBeVisible()
+  expect(saved).toBe('apm')
+  reject = false
+  await save.click()
+  await expect(page.locator('#panel-general [role=status]')).toHaveText('Saved')
+  expect(saved).toBe('logs')
+  await expect(save).toBeDisabled()
+  rum = true
+  await page.reload()
+  await expect(picker).toHaveValue('logs')
+  await expect(picker.locator('option')).toHaveText(['APM', 'Logs', 'RUM'])
+  await page.locator('#panel-general .set-card').first().screenshot({ path: testInfo.outputPath('global-default.png') })
+})
+
 test('General reuses feature flags and defers other settings until their tab opens', async ({ page }) => {
   const calls: string[] = []
   page.on('request', request => calls.push(new URL(request.url()).pathname))

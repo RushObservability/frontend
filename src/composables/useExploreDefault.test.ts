@@ -20,7 +20,7 @@ describe('Explore default', () => {
     const { current, save } = (await import('./useExploreDefault')).useExploreDefault()
     expect(save('logs')).toBe(false)
     setStorageUserId('alice')
-    expect(current.value).toBe('apm')
+    expect(current.value).toBe('global')
     expect(save('logs')).toBe(true)
     values.set(userScopedStorageKey('history')!, 'query history')
     values.set(userScopedStorageKey('explore-default', 'bob')!, 'invalid')
@@ -28,11 +28,41 @@ describe('Explore default', () => {
     clearAllScopedStorage()
     expect([...values.entries()]).toEqual([['rush:v2:alice:user:explore-default', 'logs']])
     setStorageUserId('bob')
-    expect(current.value).toBe('apm')
+    expect(current.value).toBe('global')
     setStorageUserId('alice')
     expect(current.value).toBe('logs')
     expect(save('apm')).toBe(true)
+    setStorageUserId(null)
+    clearAllScopedStorage()
+    setStorageUserId('alice')
+    expect(current.value).toBe('apm')
+    expect(save('global')).toBe(true)
     expect(values.size).toBe(0)
+  })
+
+  it('resolves the personal choice, then the global default, then an enabled view', async () => {
+    const { setStorageUserId } = await import('./storageScope')
+    setStorageUserId('alice')
+    const { features, loaded } = (await import('./useFeatures')).useFeatures()
+    const { useExploreDefault, exploreLanding } = await import('./useExploreDefault')
+    const { save } = useExploreDefault()
+    const { useTenant } = await import('./useTenant')
+    useTenant().loaded.value = true
+    loaded.value = true
+    features.value = { rum: true, explore_default: 'logs' }
+    const logs = { name: 'explore', query: { mode: 'logs' } }
+    expect(await exploreLanding()).toEqual(logs)
+    expect(save('rum')).toBe(true)
+    expect(await exploreLanding()).toEqual({ name: 'explore-rum' })
+    features.value.rum = false
+    expect(await exploreLanding()).toEqual(logs)
+    features.value.explore_default = 'rum'
+    expect(await exploreLanding()).toEqual({ name: 'explore', query: { mode: 'traces' } })
+    features.value.rum = true
+    expect(save('global')).toBe(true)
+    expect(await exploreLanding()).toEqual({ name: 'explore-rum' })
+    features.value.explore_default = 'logs'
+    expect(await exploreLanding()).toEqual(logs)
   })
 
   it('keeps the previous default on invalid choices or failed writes', async () => {
@@ -43,6 +73,6 @@ describe('Explore default', () => {
     expect(save('unknown')).toBe(false)
     localStorage.setItem = () => { throw new Error('Storage blocked') }
     expect(save('logs')).toBe(false)
-    expect(current.value).toBe('apm')
+    expect(current.value).toBe('global')
   })
 })
