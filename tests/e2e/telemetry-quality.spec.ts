@@ -241,3 +241,37 @@ test('reports saved before the Instrumentation Score keep the Rush score only', 
   await expect(page.getByText('Rush sample score', { exact: true })).toBeVisible()
   await expect(page.getByText('Instrumentation Score', { exact: true })).toHaveCount(0)
 })
+
+test('deep links select the right page and impact filters keep the inspector in sync', async ({ page }) => {
+  await stub(page, () => {
+    const r = report()
+    r.findings = Array.from({ length: 23 }, (_, i) => ({
+      ...r.findings[0]!, id: 'finding-' + i, service: 'service-' + i, rule_id: i === 20 ? 'version' : 'environment',
+    }))
+    r.finding_count = r.findings.length
+    return r
+  })
+  await page.goto('/telemetry-quality?minutes=1440&finding=finding-22')
+  await expect(page.locator('.tq-detail-service')).toContainText('service-22')
+  await expect(page.locator('.tq-finding')).toHaveCount(3)
+  await page.getByRole('button', { name: 'Previous', exact: true }).click()
+  await expect(page.locator('.tq-finding').first()).toBeFocused()
+  await page.getByLabel('Filter findings by impact').selectOption('medium')
+  await expect(page.locator('.tq-finding')).toHaveCount(1)
+  await expect(page.locator('.tq-detail-service')).toContainText('service-20')
+  await expect(page).toHaveURL(/impact=medium/)
+  await page.reload()
+  await expect(page.getByLabel('Filter findings by impact')).toHaveValue('medium')
+  await page.getByLabel('Filter findings by service').selectOption('service:service-3')
+  await page.getByRole('button', { name: 'Clear filters' }).click()
+  await expect(page.locator('.tq-finding')).toHaveCount(20)
+})
+
+test('a service finding count opens its matching evidence', async ({ page }) => {
+  await stub(page, () => report())
+  await page.goto('/telemetry-quality?view=services')
+  await page.getByRole('button', { name: 'View findings for payments' }).click()
+  await expect(page.getByRole('tab', { name: /^Findings/ })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByLabel('Filter findings by service')).toHaveValue('service:payments')
+  await expect(page.getByRole('heading', { name: 'Conflicting metric units' })).toBeVisible()
+})

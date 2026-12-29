@@ -2,13 +2,14 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { useApi } from '../composables/useApi'
 import { usePollingTask } from '../composables/usePollingTask'
+import ReportRefresh from '../components/ReportRefresh.vue'
+import EmptyState from '../components/EmptyState.vue'
 import DataTable from '../components/DataTable.vue'
 import {
   appendCapacitySnapshot,
   capacityGuideRows,
+  REQUIRED_SUSTAINED_SAMPLES,
   evaluateCapacity,
-  type CapacityRecommendation,
-  type CapacitySeverity,
   type CapacitySnapshot,
 } from '../lib/capacityModel'
 
@@ -53,17 +54,21 @@ function ratio(value: number | null, limit: number | null): number | null {
   return value !== null && limit !== null && limit > 0 ? value / limit : null
 }
 
-const diskFree = computed(() => metric('rush_stats_disk_local_free_bytes'))
+const diskFree = computed(() => optionalMetric('rush_stats_disk_local_free_bytes'))
 const diskTotal = computed(() => metric('rush_stats_disk_local_total_bytes'))
 const diskUsedPct = computed<number | null>(() => optionalMetric('rush_ch_max_disk_used_pct')
-  ?? (diskTotal.value > 0 ? ((diskTotal.value - diskFree.value) / diskTotal.value) * 100 : null))
-const processMemory = computed(() => metric('rush_process_resident_memory_bytes'))
+  ?? (diskTotal.value > 0 && diskFree.value !== null ? ((diskTotal.value - diskFree.value) / diskTotal.value) * 100 : null))
+const processMemory = computed(() => optionalMetric('rush_process_resident_memory_bytes'))
 const processMemoryLimit = computed(() => positiveMetric('rush_process_memory_limit_bytes'))
 const processMemoryRatio = computed(() => ratio(processMemory.value, processMemoryLimit.value))
 const processCpuRatio = computed(() => optionalMetric('rush_process_cpu_utilization_ratio'))
-const processOpenFds = computed(() => positiveMetric('rush_process_open_fds'))
+const processOpenFds = computed(() => optionalMetric('rush_process_open_fds'))
 const processOpenFdsLimit = computed(() => positiveMetric('rush_process_open_fds_limit'))
-const chMemory = computed(() => Math.max(metric('rush_ch_memory_tracking_bytes'), metric('rush_ch_memory_resident_bytes')))
+const chMemory = computed(() => {
+  const tracked = optionalMetric('rush_ch_memory_tracking_bytes')
+  const resident = optionalMetric('rush_ch_memory_resident_bytes')
+  return tracked === null && resident === null ? null : Math.max(tracked ?? 0, resident ?? 0)
+})
 const chMemoryLimit = computed(() => positiveMetric('rush_ch_memory_capacity_bytes'))
 const chMemoryRatio = computed(() => ratio(chMemory.value, chMemoryLimit.value))
 const recentQueries = computed(() => optionalMetric('rush_ch_query_log_recent_queries'))
@@ -77,11 +82,11 @@ const longestQueryMs = computed(() => {
   const seconds = optionalMetric('rush_ch_longest_running_query_secs')
   return seconds !== null && seconds > 0 ? seconds * 1_000 : null
 })
-const activeMerges = computed(() => metric('rush_ch_active_merges'))
-const activeMutations = computed(() => metric('rush_ch_active_mutations'))
-const oldestMutationSecs = computed(() => metric('rush_ch_oldest_mutation_secs'))
+const activeMerges = computed(() => optionalMetric('rush_ch_active_merges'))
+const activeMutations = computed(() => optionalMetric('rush_ch_active_mutations'))
+const oldestMutationSecs = computed(() => optionalMetric('rush_ch_oldest_mutation_secs'))
 const backgroundPoolSize = computed(() => positiveMetric('rush_ch_background_pool_size'))
-const backgroundPoolRatio = computed(() => ratio(metric('rush_ch_background_pool_task'), backgroundPoolSize.value))
+const backgroundPoolRatio = computed(() => ratio(optionalMetric('rush_ch_background_pool_task'), backgroundPoolSize.value))
 const maxParts = computed(() => metric('rush_ch_max_part_count_for_partition'))
 const partsDelayThreshold = computed(() => positiveMetric('rush_ch_parts_delay_threshold'))
 const spoolPct = computed(() => ingestBuffer.value?.used_pct ?? 0)
@@ -104,9 +109,9 @@ function recordCapacitySnapshot() {
     oldestMutationSecs: metric('rush_ch_oldest_mutation_secs'),
     mutationPartsToDo: metric('rush_ch_mutation_parts_to_do'),
     failedMutations: metric('rush_ch_failed_mutations'),
-    clickhouseMemoryBytes: chMemory.value,
+    clickhouseMemoryBytes: chMemory.value ?? 0,
     clickhouseMemoryLimitBytes: chMemoryLimit.value,
-    apiMemoryBytes: processMemory.value,
+    apiMemoryBytes: processMemory.value ?? 0,
     apiMemoryLimitBytes: processMemoryLimit.value,
     apiCpuUtilizationRatio: processCpuRatio.value,
     openFds: processOpenFds.value,
@@ -120,7 +125,6 @@ async function load() {
 
 async function loadCapacity(rethrow: boolean, signal?: AbortSignal) {
   loading.value = true
-  error.value = ''
   try {
     const samples = parseMetrics(await api.getSystemMetrics(signal))
     // Allow two missed 15-second stats ticks. Older servers may lack some gauges.
@@ -145,6 +149,7 @@ async function loadCapacity(rethrow: boolean, signal?: AbortSignal) {
         : api.getIngestBuffer(signal),
     ])
     if (signal?.aborted) return
+    error.value = ''
     metrics.value = samples
     storageBytes.value = storage.bytes
     storageRows.value = storage.rows
@@ -168,7 +173,8 @@ onMounted(() => {
 })
 onUnmounted(() => refreshLoop.stop())
 
-function formatBytes(bytes: number): string {
+function formatBytes(bytes: number | null): string {
+  if (bytes == null) return '—'
   if (bytes >= 1099511627776) return `${(bytes / 1099511627776).toFixed(2)} TiB`
   if (bytes >= 1073741824) return `${(bytes / 1073741824).toFixed(2)} GiB`
   if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(1)} MiB`
@@ -189,71 +195,140 @@ function formatDuration(ms: number | null): string {
 function formatPercent(value: number | null): string {
   return value === null ? '—' : `${(value * 100).toFixed(1)}%`
 }
-function highestSeverity(items: CapacityRecommendation[]): CapacitySeverity {
-  if (items.some(item => item.severity === 'urgent')) return 'urgent'
-  if (items.some(item => item.severity === 'watch')) return 'watch'
-  return 'stable'
-}
-
-const recommendations = computed(() => evaluateCapacity(capacityHistory.value))
-const systemSeverity = computed(() => highestSeverity(recommendations.value))
-const statusLabel = computed(() => systemSeverity.value === 'urgent' ? 'Action required' : systemSeverity.value === 'watch' ? 'Watch closely' : 'Within guide')
-const guideRows = capacityGuideRows
+const guide = ref(false)
+const recommendations = computed(() => evaluateCapacity(capacityHistory.value).sort((a, b) => {
+  const order = { urgent: 0, watch: 1, stable: 2 }
+  return order[a.severity] - order[b.severity]
+}))
+const buildingBaseline = computed(() => capacityHistory.value.length < REQUIRED_SUSTAINED_SAMPLES)
+const resourceRows = computed(() => {
+  const tasks = optionalMetric('rush_ch_background_pool_task')
+  const parts = optionalMetric('rush_ch_max_part_count_for_partition')
+  const mutationAge = oldestMutationSecs.value ? Math.ceil(oldestMutationSecs.value / 60) + 'm' : '—'
+  return [
+    {
+      name: 'Active queries', utilization: queryConcurrencyRatio.value, used: formatCount(activeQueries.value), limit: formatCount(queryLimit.value),
+      context: `Longest running ${formatDuration(longestQueryMs.value)}`,
+    },
+    {
+      name: 'Ingest buffer', utilization: spoolPct.value / 100, used: formatBytes(ingestBuffer.value?.pending_bytes ?? null), limit: null,
+      context: `Oldest ${formatDuration((ingestBuffer.value?.oldest_age_secs ?? 0) * 1000)} · delayed inserts ${formatCount(optionalMetric('rush_ch_delayed_inserts'))}`,
+    },
+    {
+      name: 'Fullest disk', utilization: diskUsedPct.value === null ? null : diskUsedPct.value / 100,
+      used: null, limit: null, context: `${formatBytes(storageBytes.value)} stored across ${formatCount(storageRows.value)} rows`,
+    },
+    {
+      name: 'ClickHouse memory', utilization: chMemoryRatio.value, used: formatBytes(chMemory.value), limit: formatBytes(chMemoryLimit.value),
+      context: 'Higher of tracked and resident memory',
+    },
+    {
+      name: 'Background pool', utilization: backgroundPoolRatio.value, used: formatCount(tasks), limit: formatCount(backgroundPoolSize.value),
+      context: `${formatCount(activeMerges.value)} merges · ${formatCount(activeMutations.value)} mutations` + (oldestMutationSecs.value ? ` · oldest ${mutationAge}` : ''),
+    },
+    {
+      name: 'Parts per partition', utilization: ratio(parts, partsDelayThreshold.value), used: formatCount(parts), limit: formatCount(partsDelayThreshold.value),
+      context: 'Peak count against the insert delay threshold',
+    },
+    {
+      name: 'API memory', utilization: processMemoryRatio.value, used: formatBytes(processMemory.value), limit: formatBytes(processMemoryLimit.value),
+      context: 'Resident memory',
+    },
+    {
+      name: 'API CPU', utilization: processCpuRatio.value, used: null, limit: null,
+      context: `${formatCount(optionalMetric('rush_runtime_alive_tasks'))} active runtime tasks`,
+    },
+    {
+      name: 'Open files', utilization: ratio(processOpenFds.value, processOpenFdsLimit.value), used: formatCount(processOpenFds.value), limit: formatCount(processOpenFdsLimit.value),
+      context: 'API file descriptors',
+    },
+  ]
+})
+const missingLimits = computed(() => resourceRows.value.filter(r => r.utilization === null).length)
 </script>
 
 <template>
-  <div class="capacity-page">
-    <header class="capacity-header">
-      <div><div class="capacity-kicker">Control / capacity</div><h1>System state</h1><p>One place to decide whether the next move is more pods, more memory, more disk, or another ClickHouse shard.</p></div>
-      <div class="capacity-actions"><span v-if="refreshedAt" class="capacity-updated mono">updated {{ refreshedAt.toLocaleTimeString() }}</span><button class="capacity-refresh" type="button" :disabled="loading" @click="load">{{ loading ? 'Refreshing…' : 'Refresh' }}</button></div>
+  <div class="capacity-page report-page">
+    <header class="report-header">
+      <h1>Capacity</h1>
+      <div class="report-controls">
+        <span class="capacity-live" v-if="refreshedAt && !error">Refreshes every 15s</span>
+        <ReportRefresh class="capacity-refresh" :disabled="loading" @click="load" />
+      </div>
+      <p class="report-summary">System-wide resource usage<span v-if="refreshedAt" class="report-time">Last updated {{ refreshedAt.toLocaleTimeString() }}</span></p>
     </header>
-
-    <div v-if="error" class="capacity-error">{{ error }} <button type="button" @click="load">Retry</button></div>
-
-    <section class="posture-banner" :class="`posture-${systemSeverity}`">
-      <div class="posture-mark" aria-hidden="true"><span></span></div>
-      <div class="posture-copy"><div class="posture-label">Current capacity posture</div><strong>{{ statusLabel }}</strong><p>{{ systemSeverity === 'urgent' ? 'A resource boundary is being approached now.' : systemSeverity === 'watch' ? 'The system is serving, but one or more signals are narrowing headroom.' : 'No measured signal currently calls for an immediate scale change.' }}</p></div>
-      <div class="posture-refresh mono">polling every 15s</div>
-    </section>
-
-    <div class="capacity-grid">
-      <section class="capacity-card capacity-card--wide">
-        <div class="card-kicker">Read path</div><h2>Query pressure</h2>
-        <div class="capacity-stat-grid">
-          <div><span>Recent p95</span><strong>{{ formatDuration(queryP95) }}</strong><small>non-probe SELECTs · last 5m</small></div>
-          <div><span>Active queries</span><strong>{{ formatCount(activeQueries) }}</strong><small>{{ queryLimit ? `${formatPercent(queryConcurrencyRatio)} of configured limit` : 'non-probe SELECTs · no limit configured' }}</small></div>
-          <div><span>Longest query</span><strong>{{ formatDuration(longestQueryMs) }}</strong><small>non-probe SELECTs now</small></div>
-          <div><span>Recent errors</span><strong>{{ formatCount(optionalMetric('rush_ch_query_log_recent_errors')) }}</strong><small>non-probe SELECTs · last 5m</small></div>
+    <EmptyState v-if="error" tone="error" icon="!" :title="refreshedAt ? 'Refresh failed. Showing the last reading.' : 'Capacity data unavailable'" :description="error" compact>
+      <template #action><button class="report-button" :disabled="loading" @click="load">Retry</button></template>
+    </EmptyState>
+    <EmptyState v-else-if="!refreshedAt" title="Reading capacity signals…" tone="loading" compact />
+    <div v-if="refreshedAt" class="report-panel">
+      <div class="report-bar">
+        <nav class="report-tabs" aria-label="Capacity sections">
+          <button :aria-current="!guide ? 'page' : undefined" @click="guide = false">Overview</button>
+          <button :aria-current="guide ? 'page' : undefined" @click="guide = true">Thresholds</button>
+        </nav>
+        <RouterLink class="report-link" :to="{ name: 'usage' }">Usage <span aria-hidden="true">→</span></RouterLink>
+      </div>
+      <template v-if="!guide">
+        <section class="capacity-actions" aria-label="Capacity guidance">
+          <article v-for="item in recommendations" :key="item.title" :class="item.severity">
+            <div>
+              <h2>{{ item.title }}</h2>
+              <p v-if="item.severity !== 'stable'">{{ item.body }}</p>
+              <p v-if="item.severity !== 'stable'" class="capacity-evidence">{{ item.evidence }}</p>
+              <p v-else-if="buildingBaseline">Read pressure needs {{ REQUIRED_SUSTAINED_SAMPLES }} spaced readings. Disk and ingest checks are already active.</p>
+              <p v-else>Available readings are below the alert thresholds.</p>
+            </div>
+            <div v-if="item.severity !== 'stable'" class="capacity-response">
+              <strong>{{ item.severity === 'urgent' ? 'Act now' : 'Watch' }}</strong>
+              <p>{{ item.action }}</p>
+            </div>
+            <span v-else-if="buildingBaseline" class="report-number">{{ capacityHistory.length }} / {{ REQUIRED_SUSTAINED_SAMPLES }} readings</span>
+          </article>
+        </section>
+        <section class="capacity-queries" aria-label="Query performance">
+          <div><strong>Read performance</strong><p>SELECTs excluding probes · last 5m</p></div>
+          <div><span>Queries</span><strong>{{ formatCount(recentQueries) }}</strong></div>
+          <div><span>p95 latency</span><strong>{{ formatDuration(queryP95) }}</strong></div>
+          <div><span>Query errors</span><strong>{{ formatCount(optionalMetric('rush_ch_query_log_recent_errors')) }}</strong></div>
+        </section>
+        <DataTable class="capacity-table" bare>
+          <thead><tr><th>Resource</th><th>Utilization</th><th>Used / limit</th><th>Details</th></tr></thead>
+          <tbody>
+            <tr v-for="row in resourceRows" :key="row.name">
+              <td><strong>{{ row.name }}</strong></td>
+              <td>
+                <div v-if="row.utilization !== null" class="report-meter">
+                  <span class="report-track" aria-hidden="true"><span :style="{ width: Math.min(100, Math.max(0, row.utilization * 100)) + '%' }"></span></span>
+                  <span class="report-number">{{ formatPercent(row.utilization) }}</span>
+                </div>
+                <span v-else class="capacity-unknown">Unavailable</span>
+              </td>
+              <td class="capacity-limit" :class="{ empty: !row.used }">
+                <template v-if="row.used">{{ row.used }}<span v-if="row.limit"> / {{ row.limit }}</span></template>
+                <span v-else>—</span>
+              </td>
+              <td>{{ row.context }}</td>
+            </tr>
+          </tbody>
+        </DataTable>
+        <p v-if="missingLimits" class="report-note">Utilization needs both a reading and a known limit. A dash indicates unavailable data or a resource reported only as a percentage.</p>
+      </template>
+      <template v-else>
+        <div class="report-intro">
+          <h2>When to scale</h2>
+          <p>Read pressure must persist for three samples. Disk pressure, ingest failures and exhausted memory can trigger immediate action.</p>
         </div>
-      </section>
-      <section class="capacity-card">
-        <div class="card-kicker">Write path</div><h2>Ingest pressure</h2>
-        <div class="capacity-primary"><strong>{{ spoolPct.toFixed(1) }}%</strong><span>spool used</span></div>
-        <div class="meter"><span :class="{ warning: spoolPct >= 70, danger: spoolPct >= 85 }" :style="{ width: `${Math.min(100, spoolPct)}%` }"></span></div>
-        <dl class="compact-facts"><div><dt>Pending</dt><dd>{{ formatBytes(ingestBuffer?.pending_bytes || 0) }}</dd></div><div><dt>Oldest</dt><dd>{{ Math.round(ingestBuffer?.oldest_age_secs || 0) }}s</dd></div><div><dt>Delayed inserts</dt><dd>{{ formatCount(metric('rush_ch_delayed_inserts')) }}</dd></div></dl>
-      </section>
-      <section class="capacity-card">
-        <div class="card-kicker">Storage</div><h2>ClickHouse footprint</h2>
-        <div class="capacity-primary"><strong>{{ formatBytes(storageBytes) }}</strong><span>stored locally</span></div>
-        <div v-if="diskUsedPct !== null" class="meter"><span :class="{ warning: diskUsedPct >= 70, danger: diskUsedPct >= 85 }" :style="{ width: `${Math.min(100, diskUsedPct)}%` }"></span></div>
-        <dl class="compact-facts"><div><dt>Fullest disk</dt><dd>{{ diskUsedPct === null ? 'unavailable' : `${diskUsedPct.toFixed(1)}% used` }}</dd></div><div><dt>CH memory</dt><dd>{{ formatPercent(chMemoryRatio) }}</dd></div><div><dt>Rows</dt><dd>{{ formatCount(storageRows) }}</dd></div><div><dt>Parts peak</dt><dd>{{ formatCount(maxParts) }}</dd></div></dl>
-      </section>
-      <section class="capacity-card">
-        <div class="card-kicker">Background work</div><h2>Merges and mutations</h2>
-        <div class="capacity-primary"><strong>{{ formatPercent(backgroundPoolRatio) }}</strong><span>{{ backgroundPoolSize ? 'background pool used' : 'pool limit unavailable' }}</span></div>
-        <dl class="compact-facts"><div><dt>Active merges</dt><dd>{{ formatCount(activeMerges) }}</dd></div><div><dt>Mutations</dt><dd>{{ formatCount(activeMutations) }}</dd></div><div><dt>Oldest mutation</dt><dd>{{ oldestMutationSecs ? `${Math.round(oldestMutationSecs / 60)}m` : 'none' }}</dd></div><div><dt>Part delay at</dt><dd>{{ formatCount(partsDelayThreshold) }}</dd></div></dl>
-      </section>
-      <section class="capacity-card">
-        <div class="card-kicker">Process</div><h2>API runtime</h2>
-        <div class="capacity-primary"><strong>{{ processMemoryRatio === null ? formatBytes(processMemory) : formatPercent(processMemoryRatio) }}</strong><span>{{ processMemoryRatio === null ? 'resident memory · limit unavailable' : 'memory used' }}</span></div>
-        <dl class="compact-facts"><div><dt>CPU</dt><dd>{{ formatPercent(processCpuRatio) }}</dd></div><div><dt>Open files</dt><dd>{{ formatCount(processOpenFds) }} / {{ formatCount(processOpenFdsLimit) }}</dd></div><div><dt>Tokio tasks</dt><dd>{{ formatCount(metric('rush_runtime_alive_tasks')) }}</dd></div></dl>
-      </section>
+        <DataTable bare class="capacity-guide">
+          <thead><tr><th>Signal</th><th>Watch / urgent</th><th>Recommended response</th></tr></thead>
+          <tbody>
+            <tr v-for="row in capacityGuideRows" :key="row.signal"><td><strong>{{ row.signal }}</strong></td><td>{{ row.threshold }}</td><td>{{ row.move }}</td></tr>
+          </tbody>
+        </DataTable>
+      </template>
     </div>
-
-    <section class="recommendations-section"><div class="section-heading"><div><div class="capacity-kicker">Decision support</div><h2>What to do next</h2><p>Read and runtime pressure must persist for three 15-second samples. Disk, ingest failure, and exhausted memory remain immediate signals.</p></div><span class="threshold-note">measured limits when available</span></div><div class="recommendation-list"><article v-for="item in recommendations" :key="item.title" class="recommendation" :class="`recommendation--${item.severity}`"><div class="recommendation-icon" aria-hidden="true"></div><div class="recommendation-body"><div class="recommendation-top"><h3>{{ item.title }}</h3><span>{{ item.severity === 'urgent' ? 'act now' : item.severity === 'watch' ? 'watch' : 'stable' }}</span></div><p>{{ item.body }}</p><div class="recommendation-evidence mono">{{ item.evidence }}</div><div class="recommendation-action"><b>Next move</b> {{ item.action }}</div></div></article></div></section>
-
-    <section class="guide-section"><div class="section-heading"><div><div class="capacity-kicker">Runbook thresholds</div><h2>Scale signals</h2></div><span class="threshold-note">configured limits replace fixed counts</span></div><div class="guide-table-wrap"><DataTable class="guide-table" bare><thead><tr><th>Signal</th><th>Watch / urgent</th><th>Preferred response</th></tr></thead><tbody><tr v-for="row in guideRows" :key="row.signal"><td>{{ row.signal }}</td><td class="mono">{{ row.threshold }}</td><td>{{ row.move }}</td></tr></tbody></DataTable></div></section>
   </div>
 </template>
 
+<style scoped src="../styles/views/TelemetryReport.css"></style>
 <style scoped src="../styles/views/CapacityView.css"></style>

@@ -101,3 +101,70 @@ test('Capacity uses fresh gauges and falls back only for missing or stale data',
   await expect(page.locator('.capacity-page')).toContainText('10.0%')
   expect(calls.slice(3).sort()).toEqual(['/ingest/buffer', '/stats', '/system/metrics'])
 })
+
+test('Usage keeps the chart visible on phones and separates the selected window from the snapshot', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await stub(page)
+  await page.route('**/usage/tenant-breakdown?**', route => route.fulfill({ json: {
+    buckets: [{ timestamp: new Date(Date.now() - 3600000).toISOString(), tenants: { default: { events_count: 42, bytes_count: 5242880 } } }],
+  } }))
+  await page.goto('/usage')
+  const plot = page.locator('.usage-overview-ingest-panel .ts-plot')
+  await expect(plot).toBeVisible()
+  expect((await plot.boundingBox())!.height).toBeGreaterThan(100)
+  await expect(page.locator('.usage-overview-ingest-panel')).toContainText('MiB')
+  await page.getByRole('button', { name: '7d', exact: true }).click()
+  await expect(page.locator('.stats-snapshot')).toContainText('last hour')
+  await page.getByRole('button', { name: /Storage details/ }).click()
+  await expect(page.locator('.storage-detail-panel')).toContainText('789 B')
+  expect(await page.locator('.storage-table').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+})
+
+test('Usage keeps a late label breakdown from replacing another metric', async ({ page }) => {
+  await stub(page)
+  await page.route('**/api/v1/usage?**', route => route.fulfill({ json: {
+    usage: [], total: 0, unused: [], cardinality: ['first', 'second'].map(metric_name => ({ metric_name, series_count: 100, label_count: 1 })),
+  } }))
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/usage/cardinality/**', async route => {
+    const first = route.request().url().includes('/first')
+    if (first) await pending
+    await route.fulfill({ json: { total_series: 100, labels: [{ label_key: first ? 'old_label' : 'current_label', unique_values: 100 }] } })
+  })
+  await page.goto('/usage/metrics')
+  const response = page.waitForResponse(r => r.url().includes('/cardinality/first'))
+  await page.getByRole('button', { name: 'first', exact: true }).press('Enter')
+  await page.getByRole('button', { name: 'second', exact: true }).press('Enter')
+  await expect(page.getByText('current_label')).toBeVisible()
+  release()
+  await response
+  await expect(page.getByText('current_label')).toBeVisible()
+  await expect(page.getByText('old_label')).toHaveCount(0)
+})
+
+test('Capacity does not claim a healthy system when telemetry is unavailable', async ({ page }) => {
+  await stub(page)
+  await page.route('**/system/metrics', route => route.fulfill({ status: 503, body: '' }))
+  await page.goto('/capacity')
+  await expect(page.getByText('Capacity data unavailable', { exact: true })).toBeVisible()
+  await expect(page.locator('.capacity-actions')).toHaveCount(0)
+  await page.unroute('**/system/metrics')
+  await page.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Building a read baseline' })).toBeVisible()
+  await expect(page.getByRole('row', { name: /API memory/ })).toContainText('Unavailable')
+  await page.getByRole('button', { name: 'Thresholds' }).click()
+  await expect(page.getByRole('row', { name: /Read latency/ })).toContainText('3 samples')
+})
+
+test('Capacity prioritizes immediate action over watch items on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await stub(page)
+  await page.route('**/system/metrics', route => route.fulfill({
+    contentType: 'text/plain', body: 'rush_ch_max_disk_used_pct 76\nrush_process_cpu_utilization_ratio 0.95',
+  }))
+  await page.goto('/capacity')
+  await expect(page.locator('.capacity-actions article').first()).toContainText('Act now')
+  await expect(page.locator('.capacity-actions article').last()).toContainText('Watch')
+  expect(await page.locator('.capacity-table').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+})
