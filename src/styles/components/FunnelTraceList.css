@@ -1,26 +1,29 @@
-.drop-link {
+.trace-link {
   display: inline-block; padding: 0; font: inherit; color: var(--accent-hover); background: none;
   border: 0; border-radius: 2px; cursor: pointer; text-align: inherit;
   text-decoration: underline; text-decoration-color: var(--accent-muted); text-underline-offset: 3px;
 }
-.drop-link:hover, .drop-link:focus-visible { text-decoration-color: currentColor; }
-.drop-link svg { width: 12px; height: 12px; margin-left: 2px; vertical-align: -2px; }
+/* Keep inline counts aligned while giving even a single digit a larger target. */
+.step-count { min-width: 24px; padding: 8px; margin: -8px; }
+.step-count:focus-visible { outline-offset: -5px; text-decoration: none; }
+.trace-link:hover, .trace-link:focus-visible { text-decoration-color: currentColor; }
+.trace-link svg { width: 12px; height: 12px; margin-left: 2px; vertical-align: -2px; }
 svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
 
-.loss { --pad: clamp(16px, 3vw, 24px); display: flex; height: 100%; flex-direction: column; font: 13px/1.5 var(--font-ui); color: var(--text-secondary); }
+.traces { --pad: clamp(16px, 3vw, 24px); display: flex; height: 100%; flex-direction: column; font: 13px/1.5 var(--font-ui); color: var(--text-secondary); }
 header { padding: 16px var(--pad) 18px; border-bottom: 1px solid var(--border-subtle); overflow-wrap: anywhere; }
 .title, footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 h2 { font-size: 17px; font-weight: 650; letter-spacing: -.02em; color: var(--text-primary); }
 p { margin-top: 6px; }
 b, strong { font-weight: 600; color: var(--text-primary); }
 .window, small { display: block; color: var(--text-muted); font: 12px/1.5 var(--font-ui); }
-.loss button {
+.traces button {
   display: inline-flex; align-items: center; justify-content: center; padding: 0 12px; min-height: 32px;
   background: var(--bg-surface); border: 1px solid var(--border-default); border-radius: var(--r-md);
   font: 550 12px var(--font-ui); color: var(--text-primary);
 }
 .title button { width: 32px; padding: 0; background: transparent; border-color: transparent; }
-.loss button:hover { background: var(--accent-soft); color: var(--accent-hover); border-color: var(--accent-muted); }
+.traces button:hover { background: var(--accent-soft); color: var(--accent-hover); border-color: var(--accent-muted); }
 .list { flex: 1; outline: none; overflow-y: auto; background: var(--bg-surface); }
 .list :deep(.data-table-wrap) { overflow: visible; }
 .list :deep(.data-table) { table-layout: fixed; min-width: 0; }

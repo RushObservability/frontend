@@ -2002,7 +2002,7 @@ export interface FunnelResultStep {
   drop_off: number
 }
 
-export interface FunnelDropOffQuery {
+export interface FunnelTraceQuery {
   from: string
   to: string
   scope: string
@@ -2015,7 +2015,8 @@ export type FunnelEntrySpan = Pick<RushEvent,
 export interface FunnelResult {
   funnel_id: string
   ordered?: boolean
-  drop_off_query?: FunnelDropOffQuery
+  step_query?: FunnelTraceQuery
+  drop_off_query?: FunnelTraceQuery
   steps: FunnelResultStep[]
 }
 

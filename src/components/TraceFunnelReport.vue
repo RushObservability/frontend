@@ -4,7 +4,7 @@ import { useApi } from '../composables/useApi'
 import { useAuth } from '../composables/useAuth'
 import { useTimeRangePreference } from '../composables/useTimeRangePreference'
 import type { Funnel, FunnelResult, FunnelStep } from '../types'
-import FunnelDropOff from './FunnelDropOff.vue'
+import FunnelTraceList from './FunnelTraceList.vue'
 import DataTable from './DataTable.vue'
 import EmptyState from './EmptyState.vue'
 import TimePicker from './TimePicker.vue'
@@ -107,7 +107,10 @@ function filters(step: FunnelStep) {
         <strong>{{ percent(last, first) }}</strong>
         <div>
           <h3>{{ result.ordered ? 'Conversion rate' : 'Final vs. first step' }}</h3>
-          <p v-if="result.ordered">{{ last.toLocaleString() }} of {{ first.toLocaleString() }} traces completed</p>
+          <p v-if="result.ordered">
+            <FunnelTraceList :result="result" :step="result.steps.length" /> of
+            <FunnelTraceList :result="result" :step="1" /> traces completed
+          </p>
           <p v-else-if="first">{{ first.toLocaleString() }} → {{ last.toLocaleString() }} traces</p>
           <p v-else>No traces matched step 1</p>
         </div>
@@ -118,10 +121,10 @@ function filters(step: FunnelStep) {
           Largest drop
         </h3>
         <p>
-          <FunnelDropOff :result="result" :step="largestDrop.i + 1">
+          <FunnelTraceList drop-off :result="result" :step="largestDrop.i + 1">
             <b>{{ (-largestDrop.change).toLocaleString() }} fewer {{ largestDrop.change === -1 ? 'trace' : 'traces' }}</b>
             ({{ percent(-largestDrop.change, largestDrop.previous!) }})
-          </FunnelDropOff>
+          </FunnelTraceList>
           <span>{{ funnel.steps[largestDrop.i - 1]!.label }} → {{ largestDrop.step.label }}</span>
         </p>
       </div>
@@ -151,20 +154,20 @@ function filters(step: FunnelStep) {
               </div>
             </div>
           </td>
-          <template v-if="row.count != null">
+          <template v-if="result && row.count != null">
             <td>
               <div class="volume">
                 <span aria-hidden="true" class="track"><span :style="{ width: (peak ? row.count / peak * 100 : 0) + '%' }" /></span>
-                <b>{{ row.count.toLocaleString() }}</b><span class="compact-label">traces</span>
+                <b><FunnelTraceList :result="result" :step="row.i + 1" /></b><span class="compact-label">traces</span>
               </div>
             </td>
             <td>{{ percent(row.count, first) }}<span class="compact-label"> of step 1</span></td>
             <td>
-              <FunnelDropOff v-if="result && row.previous != null" :result="result" :step="row.i + 1">
+              <FunnelTraceList drop-off v-if="row.previous != null" :result="result" :step="row.i + 1">
                 {{ signed(row.change) }}{{ Math.abs(row.change).toLocaleString() }}
                 <span v-if="row.previous" class="delta">({{ signed(row.change) }}{{ percent(Math.abs(row.change), row.previous) }})</span>
                 <span class="compact-label"> vs. previous</span>
-              </FunnelDropOff>
+              </FunnelTraceList>
               <span v-else class="baseline">—</span>
             </td>
           </template>
