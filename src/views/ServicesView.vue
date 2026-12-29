@@ -7,11 +7,13 @@ import { useTenant } from '../composables/useTenant'
 import { GRAPH_REFRESH_MS, selectCatalogService } from '../composables/serviceCatalog'
 import { usePollingTask } from '../composables/usePollingTask'
 import { useTimeRangePreference } from '../composables/useTimeRangePreference'
-import type { ServiceEntry, GraphNode, GraphEdge, Funnel, FunnelResult, FunnelStep } from '../types'
+import type { ServiceEntry, GraphNode, GraphEdge, Funnel, FunnelStep } from '../types'
 import TimePicker from '../components/TimePicker.vue'
 import DataTable, { type DataTableColumn } from '../components/DataTable.vue'
 import EmptyState from '../components/EmptyState.vue'
+import DeleteConfirmationModal from '../components/DeleteConfirmationModal.vue'
 
+const TraceFunnelReport = defineAsyncComponent(() => import('../components/TraceFunnelReport.vue'))
 const ServiceMap = defineAsyncComponent(() => import('../components/ServiceMap.vue'))
 
 const router = useRouter()
@@ -251,7 +253,8 @@ watch(viewMode, (mode) => {
   syncUrl()
   if (mode === 'graph') graphLoop.start()
   else graphLoop.stop()
-  if (mode !== 'funnels') loadServiceNames()
+  if (mode === 'funnels') loadFunnels()
+  else loadServiceNames()
   // Catalog and Graph show the same snapshot. Funnels doesn't use it.
   if (mode !== 'funnels' && Date.now() - graphUpdatedAt >= GRAPH_REFRESH_MS) loadGraphData()
 })
@@ -270,66 +273,48 @@ onUnmounted(() => {
 
 const funnels        = ref<Funnel[]>([])
 const funnelSel      = ref<Funnel | null>(null)
-const funnelResult   = ref<FunnelResult | null>(null)
-const funnelRunning  = ref(false)
-const funnelRange    = graphMinutes
-const funnelErr      = ref<string | null>(null)
+const listLoading    = ref(false)
+const listError      = ref('')
+const funnelSearch   = ref('')
+const visibleFunnels = computed(() => {
+  const term = funnelSearch.value.trim().toLowerCase()
+  return funnels.value.filter(f => f.name.toLowerCase().includes(term))
+})
 const showFunnelForm = ref(false)
 const funnelNewName  = ref('')
-const funnelSteps    = ref<FunnelStep[]>([
-  { label: 'Step 1', service_name: '', http_path_prefix: '' },
-  { label: 'Step 2', service_name: '', http_path_prefix: '' },
-])
+const funnelSteps    = ref<FunnelStep[]>([])
 const funnelCreateErr = ref<string | null>(null)
-const deleteConfirm   = ref<string | null>(null)
+const creating       = ref(false)
+const deleteConfirm  = ref<Funnel | null>(null)
+const deleting       = ref(false)
+const deleteError    = ref('')
 
-const FUNNEL_RANGE_OPTS = [
-  { l: '1h', v: 60 }, { l: '6h', v: 360 }, { l: '24h', v: 1440 }, { l: '7d', v: 10080 },
-]
-
-watch(viewMode, (v) => { if (v === 'funnels') loadFunnels() })
 watch(funnelSel, syncUrl)
-watch(showFunnelForm, open => { if (open) loadServiceNames() })
 
-async function loadFunnels() {
+async function loadFunnels(id = funnelSel.value?.id ?? route.query.funnel) {
+  if (listLoading.value) return
+  listLoading.value = true
+  listError.value = ''
   try {
     const res = await api.listFunnels()
     funnels.value = res.funnels ?? []
-    const urlId = route.query.funnel as string | undefined
-    if (urlId) {
-      funnelSel.value = funnels.value.find(f => f.id === urlId) ?? funnels.value[0] ?? null
-    } else if (funnels.value.length > 0 && !funnelSel.value) {
-      funnelSel.value = funnels.value[0]!
-    }
-    if (funnelSel.value) runFunnel()
-  } catch { /* silent */ }
-}
-
-function setFunnelRange(v: number) {
-  funnelRange.value = v
-}
-
-function selectFunnel(f: Funnel) {
-  funnelSel.value = f
-  funnelResult.value = null
-  funnelErr.value = null
-  runFunnel()
-}
-
-async function runFunnel() {
-  if (!funnelSel.value) return
-  funnelRunning.value = true
-  funnelErr.value = null
-  funnelResult.value = null
-  try {
-    const to   = new Date().toISOString()
-    const from = new Date(Date.now() - funnelRange.value * 60_000).toISOString()
-    funnelResult.value = await api.runFunnel(funnelSel.value.id, from, to)
-  } catch (e: unknown) {
-    funnelErr.value = (e as Error)?.message || 'Failed to run funnel'
+    funnelSel.value = funnels.value.find(f => f.id === id) ?? funnels.value[0] ?? null
+  } catch (error) {
+    listError.value = (error as Error).message || 'Try loading your saved funnels again.'
   } finally {
-    funnelRunning.value = false
+    listLoading.value = false
   }
+}
+
+function newFunnel() {
+  loadServiceNames()
+  funnelNewName.value = ''
+  funnelSteps.value = [
+    { label: 'Step 1', service_name: '', http_path_prefix: '' },
+    { label: 'Step 2', service_name: '', http_path_prefix: '' },
+  ]
+  funnelCreateErr.value = null
+  showFunnelForm.value = true
 }
 
 function addFunnelStep() {
@@ -345,6 +330,7 @@ function removeFunnelStep(i: number) {
 async function createFunnel() {
   funnelCreateErr.value = null
   if (!funnelNewName.value.trim()) { funnelCreateErr.value = 'Name required'; return }
+  creating.value = true
   try {
     const steps = funnelSteps.value.map(s => ({
       label: s.label,
@@ -353,31 +339,32 @@ async function createFunnel() {
       ...(s.min_status_code  ? { min_status_code: Number(s.min_status_code) }  : {}),
       ...(s.max_status_code  ? { max_status_code: Number(s.max_status_code) }  : {}),
     })) as FunnelStep[]
-    await api.createFunnel({ name: funnelNewName.value.trim(), steps })
+    const { id } = await api.createFunnel({ name: funnelNewName.value.trim(), steps })
     showFunnelForm.value = false
-    funnelNewName.value = ''
-    funnelSteps.value = [
-      { label: 'Step 1', service_name: '', http_path_prefix: '' },
-      { label: 'Step 2', service_name: '', http_path_prefix: '' },
-    ]
-    await loadFunnels()
+    funnelSearch.value = ''
+    await loadFunnels(id)
   } catch (e: unknown) {
     funnelCreateErr.value = (e as Error)?.message || 'Failed to create funnel'
+  } finally {
+    creating.value = false
   }
 }
 
-async function deleteFunnel(id: string) {
+async function deleteFunnel() {
+  if (!deleteConfirm.value) return
+  const { id } = deleteConfirm.value
+  deleting.value = true
   try {
     await api.deleteFunnel(id)
     funnels.value = funnels.value.filter(f => f.id !== id)
-    if (funnelSel.value?.id === id) { funnelSel.value = funnels.value[0] ?? null; funnelResult.value = null }
+    funnelSearch.value = ''
+    if (funnelSel.value?.id === id) funnelSel.value = funnels.value[0] ?? null
     deleteConfirm.value = null
-  } catch { /* silent */ }
-}
-
-function sfBarColor(p: number) {
-  if (p >= 85) return '#22c55e'; if (p >= 65) return '#84cc16'
-  if (p >= 45) return '#f59e0b'; if (p >= 25) return '#f97316'; return '#ef4444'
+  } catch (error) {
+    deleteError.value = (error as Error).message || 'Could not delete this funnel.'
+  } finally {
+    deleting.value = false
+  }
 }
 
 </script>
@@ -428,6 +415,7 @@ function sfBarColor(p: number) {
 
       <DataTable
         v-else
+        class="catalog-table"
         :columns="catalogColumns"
         :rows="sortedCatalogRows"
         row-key="service_name"
@@ -497,176 +485,43 @@ function sfBarColor(p: number) {
 
     <!-- Funnels View -->
     <template v-if="apmEnabled && viewMode === 'funnels'">
-      <div class="fv-layout">
-        <!-- Left sidebar: list -->
-        <div class="fv-sidebar">
+      <EmptyState v-if="listError" class="card" tone="error" title="Could not load funnels" :description="listError">
+        <template #action><button class="fv-btn" @click="loadFunnels()">Retry</button></template>
+      </EmptyState>
+      <EmptyState v-else-if="listLoading" class="card" tone="loading" title="Loading funnels" />
+      <EmptyState v-else-if="!funnelSel" class="card" title="No saved funnels"
+        description="Compare trace counts across steps in a request, such as a checkout or sign-in.">
+        <template v-if="canWrite" #action><button class="fv-btn fv-btn-primary" @click="newFunnel">New funnel</button></template>
+      </EmptyState>
+
+      <div v-else class="fv-layout card">
+        <nav class="fv-sidebar" aria-label="Saved funnels">
           <div class="fv-sidebar-head">
-            <span class="fv-sidebar-title">Funnels</span>
-            <button v-if="canWrite" class="fv-new-btn" @click="funnelNewName = ''; funnelSteps = [{ label: 'Step 1', service_name: '', http_path_prefix: '' }, { label: 'Step 2', service_name: '', http_path_prefix: '' }]; funnelCreateErr = null; showFunnelForm = true">+ New</button>
+            <h2>Saved funnels <span>{{ funnels.length }}</span></h2>
+            <button v-if="canWrite" class="fv-new" aria-label="New funnel" @click="newFunnel">+ New</button>
           </div>
-
-          <!-- Funnel list -->
-          <div v-if="funnels.length === 0" class="fv-empty card">
-            <div class="fv-empty-icon">▽</div>
-            <div>No funnels yet</div>
-            <div class="fv-empty-sub">Analyze trace drop-off across your services</div>
+          <input v-if="funnels.length > 5" v-model="funnelSearch" class="fv-search" type="search"
+            aria-label="Find a funnel" placeholder="Find a funnel…" />
+          <div class="fv-items">
+            <button v-for="f in visibleFunnels" :key="f.id" class="fv-item"
+              :aria-current="funnelSel.id === f.id ? 'true' : undefined" @click="funnelSel = f">
+              <span>{{ f.name }}</span><small>{{ f.steps.length }} steps</small>
+            </button>
+            <p v-if="!visibleFunnels.length" role="status">No matching funnels</p>
           </div>
-
-          <div
-            v-for="f in funnels" :key="f.id"
-            class="fv-item"
-            :class="{ selected: funnelSel?.id === f.id }"
-            @click="selectFunnel(f)"
-          >
-            <div class="fv-item-info">
-              <div class="fv-item-name">{{ f.name }}</div>
-              <div class="fv-item-meta">{{ f.steps.length }} steps</div>
-            </div>
-            <template v-if="canWrite">
-              <button v-if="deleteConfirm !== f.id" class="fv-del-btn" @click.stop="deleteConfirm = f.id" title="Delete">✕</button>
-              <span v-else class="fv-del-confirm" @click.stop>
-                <button class="fv-confirm-yes" @click="deleteFunnel(f.id)">Delete</button>
-                <button class="fv-confirm-no"  @click="deleteConfirm = null">Cancel</button>
-              </span>
-            </template>
+        </nav>
+        <TraceFunnelReport :funnel="funnelSel" @delete="deleteError = ''; deleteConfirm = funnelSel">
+          <div class="fv-switch">
+            <select v-model="funnelSel" aria-label="Choose funnel">
+              <option v-for="f in funnels" :key="f.id" :value="f">{{ f.name }}</option>
+            </select>
+            <button v-if="canWrite" class="fv-new" aria-label="New funnel" @click="newFunnel">+ New</button>
           </div>
-        </div>
-
-        <!-- Right panel: run + visualization -->
-        <div class="fv-main">
-          <div v-if="!funnelSel" class="fv-empty card" style="height:180px">
-            <div class="fv-empty-icon">▽</div>
-            <div>Select a funnel to analyze</div>
-          </div>
-
-          <template v-else>
-            <div class="fv-run-header">
-              <h3 class="fv-run-title">{{ funnelSel.name }}</h3>
-              <div class="fv-run-controls">
-                <div class="fv-range-row">
-                  <button v-for="opt in FUNNEL_RANGE_OPTS" :key="opt.v"
-                    class="fv-range-btn" :class="{ active: funnelRange === opt.v }"
-                    @click="setFunnelRange(opt.v)">{{ opt.l }}</button>
-                </div>
-                <button class="fv-run-btn" @click="runFunnel" :disabled="funnelRunning">
-                  <span v-if="funnelRunning" class="fv-spin">⟳</span>
-                  <span v-else>▶ Run Funnel</span>
-                </button>
-              </div>
-            </div>
-
-            <!-- Steps preview pills -->
-            <div class="fv-steps-flow card">
-              <div class="fv-steps-flow-title">Steps</div>
-              <div class="fv-flow-list">
-                <template v-for="(step, i) in funnelSel.steps" :key="i">
-                  <div class="fv-flow-pill">
-                    <span class="fv-flow-num">{{ i + 1 }}</span>
-                    <div class="fv-flow-info">
-                      <div class="fv-flow-label">{{ step.label }}</div>
-                      <div class="fv-flow-meta mono">
-                        <span v-if="step.service_name">{{ step.service_name }}</span>
-                        <span v-if="step.http_path_prefix"> {{ step.http_path_prefix }}</span>
-                        <span v-if="step.min_status_code"> {{ step.min_status_code }}–{{ step.max_status_code ?? '∞' }}</span>
-                      </div>
-                    </div>
-                  </div>
-                  <div v-if="i < funnelSel.steps.length - 1" class="fv-flow-arrow">→</div>
-                </template>
-              </div>
-            </div>
-
-            <div v-if="funnelErr" class="fv-err-block card">{{ funnelErr }}</div>
-
-            <!-- Result -->
-            <div v-if="funnelResult" class="fv-result card">
-              <!-- Banner -->
-              <div class="fv-banner">
-                <span class="fv-banner-label">OVERALL FUNNEL METRICS</span>
-                <span class="fv-banner-rate">
-                  Conversion rate —
-                  <strong :style="{ color: sfBarColor(funnelResult.steps[funnelResult.steps.length - 1]!.pct_of_first) }">
-                    {{ funnelResult.steps[funnelResult.steps.length - 1]!.pct_of_first.toFixed(1) }}%
-                  </strong>
-                </span>
-              </div>
-
-              <!-- Summary stats -->
-              <div class="fv-summary-row">
-                <div class="fv-summary-stat">
-                  <div class="fv-summary-val">{{ funnelResult.steps[0]!.count.toLocaleString() }}</div>
-                  <div class="fv-summary-key">Total Traces</div>
-                </div>
-                <div class="fv-summary-divider"></div>
-                <div class="fv-summary-stat">
-                  <div class="fv-summary-val fv-val-drop">
-                    {{ (funnelResult.steps[0]!.count - funnelResult.steps[funnelResult.steps.length - 1]!.count).toLocaleString() }}
-                  </div>
-                  <div class="fv-summary-key">Dropped</div>
-                </div>
-                <div class="fv-summary-divider"></div>
-                <div class="fv-summary-stat">
-                  <div class="fv-summary-val fv-val-good">{{ funnelResult.steps[funnelResult.steps.length - 1]!.count.toLocaleString() }}</div>
-                  <div class="fv-summary-key">Completed</div>
-                </div>
-              </div>
-
-              <!-- Vertical bar chart -->
-              <div class="fv-chart">
-                <div v-for="(step, i) in funnelResult.steps" :key="i" class="fv-chart-col">
-                  <div class="fv-chart-bar-wrap">
-                    <div class="fv-chart-bar"
-                      :style="{ height: `${Math.max(i === 0 ? 100 : step.pct_of_first, 2)}%`, background: sfBarColor(i === 0 ? 100 : step.pct_of_first) }">
-                    </div>
-                  </div>
-                  <div class="fv-chart-meta">
-                    <div class="fv-chart-pct" :style="{ color: sfBarColor(i === 0 ? 100 : step.pct_of_first) }">
-                      {{ i === 0 ? '100%' : step.pct_of_first.toFixed(1) + '%' }}
-                    </div>
-                    <div class="fv-chart-num mono">{{ step.count.toLocaleString() }}</div>
-                    <div v-if="i > 0" class="fv-chart-drop">−{{ step.drop_off.toLocaleString() }}</div>
-                    <div class="fv-chart-lbl">
-                      <span class="fv-chart-step-num">{{ i + 1 }}</span>
-                      {{ step.label }}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Per-transition rows -->
-              <div v-if="funnelResult.steps.length > 1" class="fv-transitions">
-                <div v-for="(step, i) in funnelResult.steps.slice(1)" :key="i" class="fv-transition-row">
-                  <div class="fv-tr-title">
-                    <span class="fv-tr-num">{{ i + 1 }}</span>
-                    <span class="fv-tr-name">{{ funnelResult.steps[i]!.label }}</span>
-                    <span class="fv-tr-arrow">→</span>
-                    <span class="fv-tr-num">{{ i + 2 }}</span>
-                    <span class="fv-tr-name">{{ step.label }}</span>
-                  </div>
-                  <div class="fv-tr-stats">
-                    <div class="fv-tr-stat">
-                      <div class="fv-tr-val mono">{{ funnelResult.steps[i]!.count.toLocaleString() }}</div>
-                      <div class="fv-tr-key">Total</div>
-                    </div>
-                    <div class="fv-tr-stat">
-                      <div class="fv-tr-val mono fv-val-drop">{{ step.drop_off.toLocaleString() }}</div>
-                      <div class="fv-tr-key">Dropped</div>
-                    </div>
-                    <div class="fv-tr-stat">
-                      <div class="fv-tr-val mono fv-val-good">{{ step.count.toLocaleString() }}</div>
-                      <div class="fv-tr-key">Completed</div>
-                    </div>
-                    <div class="fv-tr-stat">
-                      <div class="fv-tr-val mono" :style="{ color: sfBarColor(step.pct_of_prev) }">{{ step.pct_of_prev.toFixed(1) }}%</div>
-                      <div class="fv-tr-key">Conv. Rate</div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </template>
-        </div>
+        </TraceFunnelReport>
       </div>
+      <DeleteConfirmationModal :open="!!deleteConfirm" :title="`Delete ${deleteConfirm?.name}?`"
+        description="This removes the saved funnel. Your traces will remain available."
+        :busy="deleting" :error="deleteError" @cancel="deleteConfirm = null" @confirm="deleteFunnel" />
 
       <!-- Create funnel slide-out drawer -->
       <Transition name="fv-drawer">
@@ -700,7 +555,7 @@ function sfBarColor(p: number) {
                       <input class="fv-input" v-model="step.service_name" placeholder="service-name"
                         list="fv-service-names" autocomplete="off" />
                     </div>
-                    <div class="fv-field"><label class="fv-label">Path</label><input class="fv-input mono" v-model="step.http_path_prefix" placeholder="/api/..." /></div>
+                    <div class="fv-field"><label class="fv-label">Path prefix</label><input class="fv-input mono" v-model="step.http_path_prefix" placeholder="/api/..." /></div>
                     <div class="fv-row2">
                       <div class="fv-field"><label class="fv-label">Min status</label><input class="fv-input" type="number" v-model.number="step.min_status_code" placeholder="200" /></div>
                       <div class="fv-field"><label class="fv-label">Max status</label><input class="fv-input" type="number" v-model.number="step.max_status_code" placeholder="299" /></div>
@@ -716,7 +571,7 @@ function sfBarColor(p: number) {
             </datalist>
             <div class="fv-drawer-footer">
               <button class="fv-btn" @click="showFunnelForm = false">Cancel</button>
-              <button class="fv-btn fv-btn-primary" @click="createFunnel">Create</button>
+              <button class="fv-btn fv-btn-primary" :disabled="creating" @click="createFunnel">Create</button>
             </div>
           </div>
         </div>
