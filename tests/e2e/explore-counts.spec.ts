@@ -1,14 +1,15 @@
 import { test, expect, type Page } from '@playwright/test'
 import { queryUrl, queryBody, queryReply } from './query-contract'
-import type { CountBucket, TraceResponse } from '../../src/types'
+import type { CountBucket, LogRecord, TraceResponse } from '../../src/types'
 
-async function stubExplore(page: Page) {
+async function stubExplore(page: Page, firstLog?: Partial<LogRecord>) {
   const state = { latency: [] as Record<string, any>[], total: 410_936, kind: 'exact', summaryFails: false, searches: [] as Record<string, any>[], trace: null as TraceResponse | null, histogram: null as CountBucket[] | null }
   await page.route('**/api/v1/**', async route => {
     const path = queryUrl(route.request()).pathname
     let body: unknown = { views: [], services: [], buckets: [], keys: [], groups: [], values: [] }
     if (path === '/api/v1/auth/me') body = { user: { id: 'count-test', username: 'tester', role: 'admin' } }
     if (path === '/api/v1/tenants') body = { tenants: [{ id: 'default', name: 'default', enabled: true }] }
+    if (path === '/api/v1/logs/context') body = { rows: [] }
     if (path.startsWith('/api/v1/traces/') && state.trace) body = state.trace
     if (path === '/api/v1/query/timeseries') state.latency.push(queryBody(route.request()))
     if (path === '/api/v1/explore/search') {
@@ -19,11 +20,12 @@ async function stubExplore(page: Page) {
         return
       }
       const logs = query.signal === 'logs'
-      const timestamp = Date.now() * 1_000_000
+      const timestamp = firstLog?.Timestamp ?? Date.now() * 1_000_000
       const rows = Array.from({ length: logs ? 500 : 100 }, (_, index) => logs ? {
         Timestamp: timestamp - index * 1_000_000, TimestampNs: String(timestamp - index * 1_000_000),
         ServiceName: 'payments', SeverityText: 'INFO', SeverityNumber: 9,
         TraceId: index === 0 ? state.trace?.trace_id ?? '' : '', SpanId: '', Body: `Payment event ${index}`, LogAttributes: {}, ResourceAttributes: {},
+        ...(index === 0 ? firstLog : {}),
       } : {
         timestamp: timestamp - index * 1_000_000, trace_id: `trace-${index}`, span_id: `span-${index}`,
         parent_span_id: '', service_name: 'payments', service_version: '', environment: '', host_name: '',
@@ -348,4 +350,152 @@ test('latency loads on expansion for the displayed search, ignoring draft edits'
   await toggle.click()
   await expect.poll(() => state.latency.length).toBe(2)
   expect(state.latency[1]!.filters).toEqual(state.searches[2]!.filters)
+})
+
+test('log inspector separates the message and fields, preserving the original log and context', async ({ page, context }, testInfo) => {
+  const service = 'k8s_opentelemetry-collector_dash0-operator-opentelemetry-collector-agent-daemonset-cc9nj_dash0-system_98f8c4c7-d776-4108-9446-e272f75fe202_0'
+  const payload = {
+    resource: {
+      'k8s.cluster.name': 'orbstack',
+      'k8s.cluster.uid': '610ce149-7a6b-452f-9c55-6d0d41ed958c',
+      'k8s.container.name': 'opentelemetry-collector',
+      'k8s.daemonset.name': 'dash0-operator-opentelemetry-collector-agent-daemonset',
+      'k8s.namespace.name': 'dash0-system',
+      'k8s.node.name': 'orbstack',
+      'k8s.pod.name': 'dash0-operator-opentelemetry-collector-agent-daemonset-cc9nj',
+      'service.name': 'dash0-operator-opentelemetry-collector-agent',
+      'service.version': '0.162.0',
+    },
+    'otelcol.component.id': 'otlp_grpc/dash0/default_0',
+    'otelcol.component.kind': 'exporter',
+    'otelcol.signal': 'metrics',
+    error: 'not retryable error: Permanent error: rpc error: code = Unauthenticated desc = invalid authentication token',
+    dropped_items: 1503,
+  }
+  const timestamp = new Date('2026-12-29T01:42:07.921Z')
+  await page.clock.setFixedTime(timestamp)
+  const body = timestamp.toISOString() + '\terror\tinternal/queue_sender.go:57\tExporting failed. Dropping data.\t' + JSON.stringify(payload)
+  const state = await stubExplore(page, {
+    Timestamp: timestamp.getTime() * 1_000_000,
+    ServiceName: service, SeverityText: 'ERROR', SeverityNumber: 17, Body: body,
+    LogAttributes: { source: 'docker', stream: 'stderr' },
+    ResourceAttributes: { 'container.id': 'a0ce91b8452d5588263a1a044d39ad160aae81ef3e8227137aa9b41626cfa237', 'container.name': service },
+  })
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.addInitScript(() => localStorage.setItem('rush:v2:count-test:user:rush-theme', 'light'))
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await page.goto('/?mode=logs&t=60')
+  await page.locator('[data-log-i="0"]').click()
+  const dialog = page.getByRole('dialog', { name: 'Log details' })
+  await expect(dialog.getByRole('heading', { name: 'Exporting failed. Dropping data.' })).toBeVisible()
+  await expect(dialog.getByText(payload.error)).toBeVisible()
+  await expect(dialog.getByText('internal/queue_sender.go:57')).toBeVisible()
+  await expect(dialog.getByText('1503')).toBeVisible()
+  await page.mouse.move(0, 0)
+  await page.evaluate(() => document.fonts.ready)
+  await dialog.screenshot({ path: testInfo.outputPath('desktop.png'), animations: 'disabled' })
+  await dialog.getByRole('button', { name: 'Next log' }).click()
+  await expect(dialog.getByRole('heading', { name: 'Payment event 1' })).toBeVisible()
+  await page.keyboard.press('k')
+  await expect(dialog.getByText('1503')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Context' }).click()
+  await dialog.screenshot({ path: testInfo.outputPath('context.png'), animations: 'disabled' })
+  await dialog.getByRole('button', { name: /Show surrounding logs/ }).click()
+  const surrounding = page.getByRole('dialog', { name: 'Surrounding logs' })
+  await expect(surrounding).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(surrounding).toBeHidden()
+  await expect(dialog.getByRole('button', { name: /Show surrounding logs/ })).toBeEnabled()
+  await dialog.getByRole('button', { name: 'Raw' }).click()
+  await dialog.getByRole('button', { name: 'Format JSON' }).click()
+  await dialog.screenshot({ path: testInfo.outputPath('formatted.png'), animations: 'disabled' })
+  await dialog.getByRole('button', { name: 'Format JSON' }).click()
+  await dialog.getByRole('button', { name: 'Overview' }).click()
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
+  await dialog.screenshot({ path: testInfo.outputPath('dark.png'), animations: 'disabled' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await dialog.screenshot({ path: testInfo.outputPath('mobile.png'), animations: 'disabled' })
+  expect(await dialog.locator('section').evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy()
+  await dialog.getByRole('button', { name: 'Copy message' }).click()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(body)
+  await dialog.getByRole('button', { name: 'Raw' }).click()
+  expect(await dialog.locator('pre').textContent()).toBe(body)
+  await dialog.getByRole('button', { name: 'Wrap' }).click()
+  await expect(dialog.locator('pre')).toHaveCSS('white-space', 'pre')
+  await dialog.getByRole('button', { name: 'Format JSON' }).click()
+  await expect(dialog.locator('pre')).toContainText('"dropped_items": 1503')
+  await dialog.getByRole('button', { name: 'Overview' }).click()
+  await dialog.getByRole('button', { name: 'Message · resource' }).click()
+  const search = dialog.getByRole('searchbox')
+  await search.pressSequentially('k8s')
+  await expect(dialog.getByText('1503')).toHaveCount(0)
+  await search.fill('NAMESPACE')
+  await expect(dialog.getByText('dash0-system', { exact: true })).toBeVisible()
+  await search.fill('unknown field')
+  await dialog.getByRole('button', { name: 'Clear search' }).click()
+  await dialog.getByRole('button', { name: 'Context' }).click()
+  await expect(dialog.getByRole('button', { name: /Show surrounding logs/ })).toBeEnabled()
+  await dialog.getByRole('button', { name: 'Overview' }).click()
+  await search.fill('stderr')
+  await dialog.getByRole('button', { name: 'Filter by stream' }).click()
+  await expect(dialog).toBeHidden()
+  await expect.poll(() => state.searches.at(-1)?.filters).toContainEqual({ field: 'log.stream', op: '=', value: 'stderr' })
+  await page.locator('[data-log-i="1"]').click()
+  await expect(dialog.getByRole('heading', { name: 'Payment event 1' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+})
+
+test('log inspector retries a slim row and treats returned markup as text', async ({ page }) => {
+  const log = {
+    LogAttributes: undefined, ResourceAttributes: undefined, BlockNumber: '10', BlockOffset: '9', BodyHash: '1234',
+    Body: 'Partial message', TraceId: 'trace123', SpanId: 'span123',
+  }
+  const state = await stubExplore(page, log)
+  let requests = 0
+  await page.route('**/api/v1/logs/detail', route => {
+    if (++requests === 1) return route.fulfill({ status: 404, body: 'Detail unavailable' })
+    return route.fulfill({ json: {
+      Body: '{"message":"Request completed","user":"<img src=x>"}',
+      LogAttributes: { team: 'on call' }, ResourceAttributes: {},
+    } })
+  })
+  await page.goto('/?mode=logs&t=60')
+  await page.locator('[data-log-i="0"]').click()
+  const dialog = page.getByRole('dialog', { name: 'Log details' })
+  await expect(dialog.getByRole('alert')).toContainText('Couldn’t load')
+  await dialog.getByRole('button', { name: 'Retry' }).click()
+  await expect(dialog.getByText('Request completed')).toBeVisible()
+  await expect(dialog.getByText('<img src=x>')).toBeVisible()
+  await expect(dialog.locator('img')).toHaveCount(0)
+  await expect(dialog.getByRole('link', { name: /Full trace/ })).toHaveAttribute('href', '/trace/trace123')
+  await page.setViewportSize({ width: 320, height: 670 })
+  for (const area of ['header', 'nav', '.overview']) {
+    expect(await dialog.locator(area).evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy()
+  }
+  await dialog.getByRole('button', { name: 'Filter by team' }).click()
+  await expect.poll(() => state.searches.at(-1)?.filters).toContainEqual({ field: 'log.team', op: '=', value: 'on call' })
+})
+
+test('live refresh keeps the selected log stable and resumes on close', async ({ page }) => {
+  await page.clock.install()
+  const entry = { Body: 'Original event' }
+  const state = await stubExplore(page, entry)
+  await page.goto('/?mode=logs')
+  await expect.poll(() => state.searches.length).toBe(2)
+  entry.Body = 'First live event'
+  await page.getByRole('button', { name: 'Live', exact: true }).click()
+  const row = page.locator('[data-log-i="0"]')
+  await expect(row).toContainText('First live event')
+  await row.click()
+  const dialog = page.getByRole('dialog', { name: 'Log details' })
+  await expect(dialog.getByRole('status')).toContainText('Live updates paused')
+  entry.Body = 'New live event'
+  await page.clock.fastForward(15_000)
+  await expect(dialog.getByRole('heading', { name: 'First live event' })).toBeVisible()
+  expect(state.searches).toHaveLength(3)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await page.clock.fastForward(15_000)
+  await expect(row).toContainText('New live event')
 })

@@ -1748,6 +1748,54 @@
 @media (max-width: 1100px) {
   .detail-panel { width: 88%; }
 }
+.detail-panel:focus { outline: none; }
+.detail-panel.log-panel { width: min(820px, max(55vw, 660px), 100%); }
+.log-panel::before { display: none; }
+.detail-panel.log-panel .dp-body { padding: 0; }
+.log-panel .investigation-rail { display: flex; flex-direction: column; }
+.log-panel .ir-section { padding: 22px clamp(16px, 3vw, 28px); }
+.log-panel .ir-section-title { color: var(--text-primary); font-size: 17px; text-transform: none; letter-spacing: -.01em; }
+.log-panel .ir-hint { color: var(--text-secondary); font-size: 13px; }
+.log-panel .ir-chips { display: grid; margin: 14px 0 18px; gap: 0; }
+.log-panel .ir-chip {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 28%) minmax(0, 1fr);
+  gap: 12px;
+  padding: 10px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+  font-size: 13px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.log-panel .ir-chip::before {
+  content: '';
+  width: 14px;
+  height: 14px;
+  align-self: start;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+}
+.log-panel .ir-chip.on::before {
+  content: '✓';
+  color: var(--text-inverse);
+  background: var(--accent);
+  border-color: var(--accent);
+  line-height: 14px;
+  text-align: center;
+}
+.log-panel .ir-chip:hover { background: var(--bg-hover); }
+.log-panel .ir-chip-k { color: var(--text-secondary); }
+.log-panel .ir-chip-v { font-size: 12px; white-space: normal; line-height: 1.6; }
+.log-panel .ir-stream-btn { margin: 0 8px 6px 0; }
+.log-panel .ir-summary, .log-panel .ir-actions { order: 1; padding: 16px clamp(16px, 3vw, 28px); border: 0; }
+@media (max-width: 700px) {
+  .detail-panel.log-panel { width: 100%; }
+  .log-panel .ir-chip { grid-template-columns: 16px minmax(0, 1fr); gap: 4px 10px; }
+  .log-panel .ir-chip-v { grid-column: 2; }
+}
 .detail-panel-inner {
   display: flex;
   flex-direction: column;
@@ -1832,258 +1880,6 @@
   display: inline-flex;
   gap: var(--sp-1);
 }
-/* ── Log detail: header identity ── */
-.dp-log-when {
-  display: inline-flex;
-  align-items: baseline;
-  gap: var(--sp-2);
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-.dp-log-when em {
-  color: var(--text-tertiary);
-  font-style: normal;
-}
-
-/* ── Log detail: record identity ── */
-.dp-log-fields {
-  padding: var(--sp-3) var(--sp-4);
-  border-bottom: 1px solid var(--border-subtle);
-}
-.dp-log-ident {
-  margin: var(--sp-2) 0 0;
-  display: grid;
-  gap: 1px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-md);
-  background: var(--border-subtle);
-  overflow: hidden;
-}
-.dp-log-ident-row {
-  display: flex;
-  align-items: baseline;
-  gap: var(--sp-3);
-  padding: 6px var(--sp-3);
-  background: var(--bg-raised);
-}
-.dp-log-ident-row dt {
-  min-width: 96px;
-  flex-shrink: 0;
-  color: var(--text-tertiary);
-  font-size: 11px;
-}
-.dp-log-ident-row dd {
-  margin: 0;
-  flex: 1;
-  min-width: 0;
-  color: var(--text-primary);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
-/* ── Log detail: attribute rows ── */
-.dp-log-field-row {
-  display: flex;
-  align-items: baseline;
-  gap: var(--sp-2);
-  padding: 3px 0;
-  border-bottom: 1px solid var(--border-subtle);
-  position: relative;
-}
-.dp-log-field-row:last-child { border-bottom: none; }
-
-.dp-log-attr-row {
-  display: flex;
-  align-items: baseline;
-  gap: var(--sp-3);
-  padding: 5px var(--sp-2);
-  border-radius: var(--r-sm);
-  transition: background 0.08s;
-}
-.dp-log-attr-row:hover { background: var(--bg-hover); }
-
-.dp-log-field-k {
-  font-size: 11px;
-  color: var(--text-tertiary);
-  min-width: 150px;
-  flex-shrink: 0;
-  overflow-wrap: anywhere;
-}
-
-.dp-log-field-v {
-  font-size: 12px;
-  color: var(--text-primary);
-  /* anywhere, not break-all: keeps short tokens whole and only breaks long ones */
-  overflow-wrap: anywhere;
-  flex: 1;
-  min-width: 0;
-}
-
-.dp-log-link {
-  color: var(--accent);
-  text-decoration: none;
-}
-.dp-log-link:hover { text-decoration: underline; }
-
-/* Named buttons instead of a bare "»" glyph — the old affordance never said
-   what clicking a row would do. */
-.dp-log-row-actions {
-  display: flex;
-  gap: var(--sp-1);
-  flex-shrink: 0;
-  opacity: 0;
-  transition: opacity 0.1s;
-}
-.dp-log-attr-row:hover .dp-log-row-actions,
-.dp-log-attr-row:focus-within .dp-log-row-actions { opacity: 1; }
-.dp-log-row-btn {
-  padding: 2px 7px;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-sm);
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  cursor: pointer;
-  transition: color 0.1s, border-color 0.1s;
-}
-.dp-log-row-btn:hover { color: var(--text-primary); border-color: var(--border-strong); }
-.dp-log-row-btn:focus-visible { outline: 2px solid var(--focus-ring, var(--accent)); outline-offset: 1px; opacity: 1; }
-
-.dp-log-count {
-  margin-left: var(--sp-2);
-  padding: 1px 6px;
-  border-radius: var(--r-pill);
-  background: var(--bg-raised);
-  color: var(--text-tertiary);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0;
-}
-
-/* ── Log detail: message body ── */
-.dp-log-body {
-  --tone: var(--text-muted);
-  padding: var(--sp-3) var(--sp-4);
-  border-bottom: 1px solid var(--border-subtle);
-}
-.dp-log-tone-error { --tone: var(--error); }
-.dp-log-tone-warn  { --tone: var(--warning); }
-.dp-log-tone-info  { --tone: var(--border-strong); }
-.dp-log-body-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: var(--sp-2);
-}
-.dp-log-section-label {
-  font-size: 10px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--text-tertiary);
-}
-.dp-log-copy-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  background: none;
-  border: 1px solid transparent;
-  color: var(--text-tertiary);
-  cursor: pointer;
-  padding: 2px 7px;
-  border-radius: var(--r-sm);
-  font: inherit;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  transition: color 0.1s, border-color 0.1s;
-}
-.dp-log-copy-btn:hover { color: var(--text-primary); border-color: var(--border-default); }
-.dp-log-copy-btn:focus-visible { outline: 2px solid var(--focus-ring, var(--accent)); outline-offset: 1px; }
-.dp-log-body-tools {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-}
-/* Parsed / Raw segmented control */
-.dp-log-seg {
-  display: inline-flex;
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-sm);
-  overflow: hidden;
-}
-.dp-log-seg button {
-  padding: 2px 9px;
-  border: none;
-  background: var(--bg-surface);
-  color: var(--text-tertiary);
-  font: inherit;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  cursor: pointer;
-  transition: background 0.1s, color 0.1s;
-}
-.dp-log-seg button + button { border-left: 1px solid var(--border-default); }
-.dp-log-seg button:hover { color: var(--text-primary); }
-.dp-log-seg button.on { background: var(--bg-active); color: var(--text-primary); }
-.dp-log-seg button:focus-visible { outline: 2px solid var(--focus-ring, var(--accent)); outline-offset: -2px; }
-.dp-log-copy-btn.on { color: var(--text-primary); border-color: var(--border-default); }
-
-.dp-log-message {
-  /* The reason the panel is open — sized above the metadata around it.
-     Boxed, but only just: the container sits one step off the panel background
-     rather than on --bg-overlay, which was the darkest grey in the panel and
-     made the focal content read as disabled. */
-  font-size: 13.5px;
-  color: var(--text-primary);
-  line-height: 1.6;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  background: var(--bg-raised);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-md);
-  padding: var(--sp-3) var(--sp-4);
-  max-height: 340px;
-  overflow-y: auto;
-  margin: 0;
-  tab-size: 2;
-}
-/* Wrap off: keep original line structure and scroll sideways instead. */
-.dp-log-message.nowrap {
-  white-space: pre;
-  overflow-x: auto;
-  overflow-wrap: normal;
-}
-
-/* JSON token colours. Keys carry the weight; values are typed by hue. */
-.dp-log-json .jt-key   { color: var(--text-primary); font-weight: 600; }
-.dp-log-json .jt-str   { color: var(--ok); }
-.dp-log-json .jt-num   { color: var(--accent-hover); }
-.dp-log-json .jt-bool  { color: var(--warning); }
-.dp-log-json .jt-null  { color: var(--text-muted); font-style: italic; }
-.dp-log-json .jt-punc  { color: var(--text-muted); }
-.dp-log-json .jt-plain { color: var(--text-secondary); }
-
-/* ── Log detail: attribute sections ── */
-.dp-log-attr-section {
-  padding: var(--sp-2) var(--sp-4);
-  border-bottom: 1px solid var(--border-subtle);
-}
-.dp-log-attr-section .dp-log-section-label {
-  margin-bottom: var(--sp-1);
-}
-.dp-log-attr-table {
-  display: flex;
-  flex-direction: column;
-}
-
 /* ═══ Kubernetes / Infrastructure metadata section ═══ */
 .dp-k8s-section {
   padding: var(--sp-2) var(--sp-4);
@@ -2305,7 +2101,6 @@
   cursor: pointer;
 }
 .ir-link:hover { text-decoration: underline; }
-/* Same rhythm as .dp-log-attr-section: full width, hairline separated. */
 .ir-section {
   margin: 0;
   padding: var(--sp-3) var(--sp-4);
@@ -2433,6 +2228,10 @@
 .slide-down-leave-active .detail-panel { transition: transform 0.2s cubic-bezier(0.4, 0, 1, 1); }
 .slide-down-enter-from .detail-panel { transform: translateX(100%); }
 .slide-down-leave-to .detail-panel { transform: translateX(100%); }
+@media (prefers-reduced-motion: reduce) {
+  .slide-down-enter-active, .slide-down-leave-active,
+  .slide-down-enter-active .detail-panel, .slide-down-leave-active .detail-panel { transition: none; }
+}
 
 .et-detail-chips {
   display: flex;
@@ -4261,7 +4060,7 @@ kbd {
   bottom: 24px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 1000;
+  z-index: 9200;
   display: inline-flex;
   align-items: center;
   gap: 7px;
