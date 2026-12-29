@@ -2004,6 +2004,7 @@ export interface FunnelResultStep {
 
 export interface FunnelResult {
   funnel_id: string
+  ordered?: boolean
   steps: FunnelResultStep[]
 }
 

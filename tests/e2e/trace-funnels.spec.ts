@@ -12,7 +12,7 @@ async function stub(page: Page, role = 'admin') {
   const funnels: Funnel[] = ['Search', 'Card payment', 'Sign in', 'Publish', 'Upload', 'Download'].map(
     name => ({ name, id: name === 'Card payment' ? 'payment' : name.toLowerCase(), steps, created_at: '' }),
   )
-  const state = { counts: [100, 60, 30], ranges: [] as number[], failList: false, failRun: false }
+  const state = { counts: [100, 60, 30], ranges: [] as number[], failList: false, failRun: false, ordered: undefined as boolean | undefined }
   await page.route('**/api/v1/**', async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname.slice('/api/v1/'.length)
@@ -29,12 +29,25 @@ async function stub(page: Page, role = 'admin') {
       state.ranges.push((Date.parse(to) - Date.parse(from)) / 60000)
       if (state.failRun) return route.fulfill({ status: 503 })
       const funnel = funnels.find(f => path === 'funnels/' + f.id + '/run')!
-      return route.fulfill({ json: { funnel_id: funnel.id, steps: funnel.steps.map(({ label }, i) => ({ label, count: state.counts[i] })) } })
+      return route.fulfill({ json: { funnel_id: funnel.id, ordered: state.ordered, steps: funnel.steps.map(({ label }, i) => ({ label, count: state.counts[i] })) } })
     }
     return route.fulfill({ json: path === 'suggest/service_name' ? ['payments'] : {} })
   })
   return state
 }
+
+test('only ordered reports describe counts as completed traces', async ({ page }) => {
+  const state = await stub(page)
+  state.ordered = true
+  await page.goto(url)
+  await expect(page.locator('.comparison')).toContainText('Conversion rate')
+  await expect(page.locator('.comparison')).toContainText('30 of 100 traces completed')
+  await expect(page.locator('.funnel-report footer')).toContainText('HTTP status filters use span end times')
+  state.ordered = undefined
+  await page.getByRole('button', { name: 'Refresh funnel' }).click()
+  await expect(page.locator('.comparison')).toContainText('Final vs. first step')
+  await expect(page.locator('.funnel-report footer')).toContainText('independently')
+})
 
 test('funnel compares against the first and previous steps, highlighting the largest absolute drop', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
