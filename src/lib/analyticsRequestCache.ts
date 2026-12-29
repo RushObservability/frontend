@@ -398,6 +398,6 @@ export function isIdempotentAnalyticsPost(route: string, method: string): boolea
   if (method.toUpperCase() !== 'POST') return false
   if (route === '/query/execute') return true
   return /^\/(?:query(?:\/count|\/timeseries|\/group|\/scatter)?|explore\/search|logs(?:\/context|\/detail|\/histogram|\/count|\/group|\/patterns)?|stats|bubbleup|rum\/(?:query|vitals|pages|errors|sessions|summary|overview|heatmap|page-backend|analytics\/(?:overview|breakdown|batch))|monitors\/(?:preview|suggest))$/.test(route)
-    || /^\/funnels\/[^/]+\/(?:run|drop-offs)$/.test(route)
+    || /^\/funnels\/[^/]+\/(?:run|traces|drop-offs)$/.test(route)
     || /^\/anomaly-events\/[^/]+\/(?:analyze|evidence)$/.test(route)
 }

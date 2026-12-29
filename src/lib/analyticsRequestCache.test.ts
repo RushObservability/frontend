@@ -260,7 +260,7 @@ describe('analytics request coordinator', () => {
   it('classifies query POSTs without treating mutations as cacheable', () => {
     for (const route of [
       '/query', '/query/count', '/query/timeseries', '/query/group', '/explore/search', '/logs',
-      '/logs/context', '/rum/vitals', '/monitors/preview', '/funnels/abc/run', '/funnels/abc/drop-offs',
+      '/logs/context', '/rum/vitals', '/monitors/preview', '/funnels/abc/run', '/funnels/abc/traces', '/funnels/abc/drop-offs',
       '/anomaly-events/abc/analyze', '/anomaly-events/abc/evidence', '/rum/summary', '/rum/heatmap', '/rum/page-backend',
       '/rum/overview', '/rum/analytics/overview', '/rum/analytics/breakdown', '/rum/analytics/batch',
     ]) expect(isIdempotentAnalyticsPost(route, 'POST')).toBe(true)
