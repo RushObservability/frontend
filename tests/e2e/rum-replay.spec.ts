@@ -113,7 +113,7 @@ test('plays a session replay with a merged, playback-synced inspector', async ({
   await stub(page)
   await page.goto('/rum/shop/replay/sess-1?t=5500')
   await expect(page).toHaveURL(/\/rum\/shop\/sessions\/sess-1\?t=5500$/)
-  await expect(page.getByRole('navigation', { name: 'RUM application' }).getByRole('link', { name: 'Sessions' })).toHaveClass(/is-current/)
+  await expect(page.getByRole('navigation', { name: 'RUM application' }).getByRole('link', { name: 'Sessions' })).toHaveAttribute('aria-current', 'location')
 
   const timeline = page.getByRole('complementary', { name: 'Session timeline' })
   await expect(timeline.getByRole('button', { name: /Click button#pay/ })).toBeVisible()

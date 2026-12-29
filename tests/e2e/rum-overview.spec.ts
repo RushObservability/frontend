@@ -90,7 +90,7 @@ function analyticsCalls(page: Page) {
 }
 
 const appOverview = {
-  summary: { sessions: 29, users: 15, avg_load_ms: 480, error_rate: 0.25 },
+  summary: { sessions: 29, users: 15, page_views: 44, avg_load_ms: 480, bounce_rate: 0.25, error_sessions: 2, error_rate: 2 / 29 },
   vitals: [{ VitalName: 'INP', p75: 120, good_pct: 90, needs_improvement_pct: 10, poor_pct: 0 }],
   pages: [{ PagePath: '/checkout', views: 33, unique_sessions: 20, avg_load_ms: 300, error_count: 1 }],
   sessions: [{ SessionId: 'visit-123', UserId: 'reader-1', browser: 'Chrome', page_count: 3, error_count: 1, duration_s: 15 }],
@@ -110,7 +110,14 @@ test('app overview reads all five panels once per window and clears failed panel
     } })
   })
   await page.goto('/rum/shop?t=180')
-  await expect(page.locator('.metrics-bar .metric-value')).toHaveText(['120ms', '—', '480ms', '25%', '15', '29'])
+  await expect(page.getByRole('link', { name: 'Overview', exact: true })).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByRole('definition')).toHaveText(['29', '15', '44', '480ms', '25%', /6.9%.*2 of 29/])
+  const vitals = page.getByRole('region', { name: 'Web Vitals' })
+  await expect(vitals.getByText('120ms')).toBeVisible()
+  await expect(vitals.getByText('Interaction to Next Paint')).toBeVisible()
+  await vitals.getByRole('button', { name: 'Show thresholds' }).click()
+  await expect(vitals.getByText('Good ≤ 200ms · Poor > 500ms')).toBeVisible()
+  await expect(page.getByRole('link', { name: '6.9%' })).toHaveAttribute('href', '/rum/shop/sessions?t=180&has_error=1')
   await expect(page.getByText('/checkout', { exact: true })).toBeVisible()
   await expect(page.getByText('reader-1')).toBeVisible()
   await expect(page.getByRole('link', { name: /visit-12/ })).toHaveAttribute('href', '/rum/shop/sessions/visit-123')
@@ -125,9 +132,51 @@ test('app overview reads all five panels once per window and clears failed panel
   await expect(page.getByText('No sessions in this period.')).toBeVisible()
   await expect(page.getByText('Payment failed')).toHaveCount(0)
   await expect(page.getByText('/checkout', { exact: true })).toBeVisible()
-  await expect(page.locator('.metrics-bar .metric-value').first()).toHaveText('—')
+  await expect(vitals.getByText('120ms')).toHaveCount(0)
   expect(calls).toEqual(['overview', 'overview'])
   expect(minutes).toEqual([180, 5])
+})
+
+test('page exploration stays scoped to the app, path and lookback without session IDs', async ({ page }) => {
+  const calls = analyticsCalls(page)
+  const paths = ['/home', '/billing', '/checkout', '/pricing', '/about', '/orders/42?view=all&v=1']
+  await page.route('**/api/v1/rum/overview', route => route.fulfill({ json: {
+    ...appOverview,
+    summary: { sessions: 0, avg_load_ms: 0 },
+    pages: paths.map(PagePath => ({ ...appOverview.pages[0], PagePath, avg_load_ms: 0 })),
+    sessions: [], errors: [],
+  } }))
+  await page.route('**/api/v1/rum/query', route => route.fulfill({ json: { rows: [] } }))
+  await page.goto('/rum/shop?t=180')
+  const pages = page.getByRole('region', { name: 'Top pages' })
+  await expect(page.getByText(/no session ID/i)).toBeVisible()
+  await expect(pages.getByRole('columnheader', { name: 'Sessions' })).toHaveCount(0)
+  await expect(pages.getByText('0ms', { exact: true })).toHaveCount(0)
+  await pages.getByRole('button', { name: 'Next pages' }).click()
+  await expect(pages.getByRole('button', { name: 'Next pages' })).toBeDisabled()
+  expect(calls).toEqual(['overview'])
+  const query = page.waitForRequest(request => request.url().endsWith('/rum/query'))
+  await pages.getByRole('link', { name: paths[5]! }).click()
+  const body = (await query).postDataJSON()
+  expect(body.filters).toEqual([{ field: 'AppName', op: '=', value: 'shop' }, { field: 'page_path', op: '=', value: paths[5] }])
+  expect(Date.parse(body.time_range.to) - Date.parse(body.time_range.from)).toBe(180 * 60_000)
+})
+
+test('refresh retries the selected window and the overview fits a narrow screen', async ({ page }) => {
+  const ends: string[] = []
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.route('**/api/v1/rum/overview', route => {
+    ends.push(route.request().postDataJSON().time_range.to)
+    return ends.length === 1 ? route.fulfill({ status: 503 }) : route.fulfill({ json: appOverview })
+  })
+  await page.goto('/rum/shop?t=5')
+  await page.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(page.getByText('reader-1')).toBeVisible()
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect.poll(() => ends.length).toBe(3)
+  expect(Date.parse(ends[2]!)).toBeGreaterThan(Date.parse(ends[0]!))
+  await expect(page.getByRole('link', { name: 'All sessions' })).toHaveAttribute('href', '/rum/shop/sessions?t=5')
+  expect(await page.locator('main, .data-table-wrap').evaluateAll(nodes => nodes.every(el => el.scrollWidth <= el.clientWidth + 1))).toBe(true)
 })
 
 test('changing the app window cancels the old batch before it can trigger a fallback', async ({ page }) => {
@@ -182,7 +231,7 @@ test('older servers use scoped overview reads and only probe the missing route o
   await page.goto('/rum/shop')
   await expect(page.getByText('reader-1')).toBeVisible()
   await expect(page.getByText('Could not load errors')).toBeVisible()
-  await expect(page.locator('.metrics-bar .metric-value').last()).toHaveText('—')
+  await expect(page.getByText('Could not load the summary')).toBeVisible()
   expect(calls[0]).toBe('overview')
   expect(calls.slice(1).sort()).toEqual(legacy)
   await page.locator('.tp-trigger').click()
