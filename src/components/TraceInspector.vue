@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { RushEvent, SpanNode, TraceResponse } from '../types'
-import { readFields, rowSpan, statusText, type TraceEvent, type TraceTab } from '../lib/traceInspector'
+import { readFields, rowSpan, statusText, type indexTrace, type TraceEvent, type TraceTab } from '../lib/traceInspector'
 import { formatSpanDuration as duration, isSpanError, parseTraceTimestamp, serviceColor, spanOperation } from '../lib/traceWaterfall'
 import { relatedProfileLocation } from '../lib/profiles'
 import TraceWaterfall from './TraceWaterfall.vue'
@@ -10,8 +10,9 @@ import TraceServiceMetrics from './TraceServiceMetrics.vue'
 const props = defineProps<{
   trace: TraceResponse | null
   traceId: string
-  spansById: Map<string, SpanNode>
-  entrySpan?: SpanNode
+  index: ReturnType<typeof indexTrace>
+  page?: boolean
+  error?: string | null
   row: RushEvent | null
   activeSpanId: string
   originalId: string
@@ -29,9 +30,9 @@ const emit = defineEmits<{
 }>()
 const search = ref('')
 const spanOnly = ref(false)
-const selected = computed(() => props.spansById.get(props.activeSpanId) ?? (props.row && rowSpan(props.row)))
-const traceHasOriginal = computed(() => props.spansById.has(props.originalId))
-const entry = computed(() => props.entrySpan ?? selected.value)
+const selected = computed(() => props.index.byId.get(props.activeSpanId) ?? (props.row && rowSpan(props.row)))
+const traceHasOriginal = computed(() => props.index.byId.has(props.originalId))
+const entry = computed(() => props.index.entry ?? selected.value)
 const parentId = computed(() => selected.value?.parent_span_id === '0000000000000000' ? '' : selected.value?.parent_span_id)
 const original = computed(() => selected.value?.span_id === props.originalId)
 const profile = computed(() => {
@@ -95,8 +96,11 @@ function showSpan(id: string) {
 </script>
 
 <template>
-  <div class="trace-inspector">
+  <div class="trace-inspector" :class="{ 'full-page': page }">
     <header>
+      <router-link v-if="page" class="back" :to="{ name: 'explore', query: { mode: 'traces' } }">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg> Explore
+      </router-link>
       <div class="identity">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h12M7 12h14M7 19h7M3 5v14h1m-1-7h1"/></svg>
         Trace
@@ -105,17 +109,21 @@ function showSpan(id: string) {
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v10a1 1 0 0 0 1 1h1"/></svg>
         </button>
       </div>
-      <router-link v-if="traceId" class="full" :to="'/trace/' + encodeURIComponent(traceId)">
+      <slot v-if="page" name="actions" />
+      <router-link v-else-if="traceId" class="full" :to="{
+        name: 'trace', params: { traceId },
+        query: { span: activeSpanId && activeSpanId !== index.entry?.span_id ? activeSpanId : undefined },
+      }">
         Full trace <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M7 5h12v12"/></svg>
       </router-link>
-      <button class="close" title="Close (Esc)" aria-label="Close span details" @click="emit('close')">
+      <button v-if="!page" class="close" title="Close (Esc)" aria-label="Close span details" @click="emit('close')">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
       </button>
     </header>
 
     <section v-if="entry" class="summary">
       <div class="heading">
-        <h2><span v-if="entry.http_method">{{ entry.http_method }}</span>{{ entry.http_method ? entry.http_path : spanOperation(entry) }}</h2>
+        <component :is="page ? 'h1' : 'h2'" class="operation"><span v-if="entry.http_method">{{ entry.http_method }}</span>{{ entry.http_method ? entry.http_path : spanOperation(entry) }}</component>
         <span v-if="entry.http_status_code || isSpanError(entry)" class="status" :class="{ failed: isSpanError(entry) }">
           <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.4"/><path :d="isSpanError(entry) ? 'M8 5v3.5m0 2.5h.01' : 'm5 8 2 2 4-4'"/></svg>
           {{ statusText(entry) }}
@@ -135,10 +143,10 @@ function showSpan(id: string) {
     <section class="waterfall">
       <p v-if="trace?.truncated" role="status" class="empty">Partial trace. Only the first {{ trace.span_count.toLocaleString() }} spans are available.</p>
       <p v-if="!row && trace && originalId && !traceHasOriginal" role="status" class="empty">The requested span is missing from this trace.</p>
-      <TraceWaterfall v-if="trace?.spans?.length" :trace="trace" inspector :active-span-id="activeSpanId" @select="emit('select', $event)" />
+      <TraceWaterfall v-if="trace?.spans?.length" :trace="trace" inspector :page="page" :active-span-id="activeSpanId" @select="emit('select', $event)" />
       <p v-else-if="loading" class="empty" role="status">Loading waterfall…</p>
       <p v-else class="empty" role="status">
-        {{ traceId ? 'The trace waterfall is unavailable.' : 'This span has no trace ID.' }}
+        {{ error || (traceId ? 'The trace waterfall is unavailable.' : 'This span has no trace ID.') }}
         <button v-if="traceId" @click="emit('retry')">Retry</button>
       </p>
     </section>
@@ -150,7 +158,7 @@ function showSpan(id: string) {
           {{ item.label }} <span v-if="'count' in item">{{ item.count }}</span>
         </button>
       </nav>
-      <div v-if="tab !== 'context'" class="body">
+      <div v-if="tab !== 'context' || $slots.context" class="body">
         <div class="selection">
           <i :style="{ background: serviceColor(selected.service_name, trace?.services) }"></i>
           <strong>{{ selected.service_name }}</strong>
@@ -182,7 +190,7 @@ function showSpan(id: string) {
                   </button>
                 </dd></div>
                 <div v-if="parentId"><dt>Parent ID</dt><dd>
-                  <button v-if="spansById.has(parentId)" class="jump" title="Select parent span" @click="showSpan(parentId)"><code>{{ parentId }}</code> ↗</button>
+                  <button v-if="index.byId.has(parentId)" class="jump" title="Select parent span" @click="showSpan(parentId)"><code>{{ parentId }}</code> ↗</button>
                   <code v-else>{{ parentId }}</code>
                 </dd></div>
                 <div v-if="selected.http_status_code || selected.status"><dt>Status</dt><dd>
@@ -242,6 +250,7 @@ function showSpan(id: string) {
           </article>
           <button v-if="shownEvents.length > eventLimit" class="jump" @click="eventLimit += 100">Show more events</button>
         </template>
+        <slot v-else-if="tab === 'context'" name="context" :span="selected" />
         <TraceServiceMetrics v-else-if="tab === 'metrics'" :service="selected.service_name" :time="parseTraceTimestamp(selected.timestamp) / 1000" />
       </div>
     </template>

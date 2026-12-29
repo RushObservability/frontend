@@ -42,6 +42,7 @@ const props = withDefaults(defineProps<{
   compact?: boolean
   /** The drawer renders selection details in its own pane. */
   inspector?: boolean
+  page?: boolean
 }>(), {
   title: 'Trace timeline',
   subtitle: '',
@@ -200,14 +201,23 @@ function attrsFor(span: SpanNode): Record<string, unknown> {
 }
 
 function measureGrid() {
-  if (grid.value) viewportHeight.value = Math.max(0, grid.value.clientHeight - HEAD_HEIGHT)
+  const node = grid.value
+  if (!node) return
+  // The full trace uses the document as its viewport, even for a 20k-span trace.
+  if (props.page) {
+    viewportHeight.value = window.innerHeight
+    scrollTop.value = Math.max(0, -node.getBoundingClientRect().top)
+  } else {
+    viewportHeight.value = Math.max(0, node.clientHeight - HEAD_HEIGHT)
+    scrollTop.value = node.scrollTop
+  }
 }
 
 function onGridScroll() {
   if (frame !== null) return
   frame = requestAnimationFrame(() => {
     frame = null
-    scrollTop.value = grid.value?.scrollTop ?? 0
+    measureGrid()
   })
 }
 
@@ -260,17 +270,29 @@ function reveal(id: string | null | undefined) {
     if (index < 0) return
   }
   focusIndex.value = index
-  void nextTick(() => {
-    const node = grid.value
-    if (!node) return
-    const top = rowOffsets.value[index]!
-    const height = node.clientHeight - HEAD_HEIGHT
-    if (top < node.scrollTop || top + ROW_HEIGHT > node.scrollTop + height) {
-      node.scrollTop = virtualScrollTarget(rowOffsets.value, index, node.scrollTop, height, 'center')
-      scrollTop.value = node.scrollTop
-    }
-  })
+  void nextTick(() => scrollToRow(index, true))
 }
+
+function scrollToRow(index: number, center = false) {
+  const node = grid.value
+  const top = rowOffsets.value[index]
+  if (!node || top === undefined) return
+  if (props.page) {
+    const y = node.getBoundingClientRect().top + HEAD_HEIGHT + top
+    const inset = (document.querySelector('.topbar')?.getBoundingClientRect().bottom ?? 0) + HEAD_HEIGHT
+    if (y < inset || y + ROW_HEIGHT > window.innerHeight) {
+      window.scrollBy(0, y - (inset + window.innerHeight - ROW_HEIGHT) / 2)
+      measureGrid()
+    }
+    return
+  }
+  const height = node.clientHeight - HEAD_HEIGHT
+  if (top < node.scrollTop || top + ROW_HEIGHT > node.scrollTop + height) {
+    node.scrollTop = virtualScrollTarget(rowOffsets.value, index, node.scrollTop, height, center ? 'center' : 'auto')
+    scrollTop.value = node.scrollTop
+  }
+}
+
 watch(selectedSpanId, reveal)
 
 function onRowKeydown(event: KeyboardEvent, index: number) {
@@ -278,16 +300,15 @@ function onRowKeydown(event: KeyboardEvent, index: number) {
   event.preventDefault()
   const target = nextVirtualIndex(event.key as VirtualNavigationKey, index, visibleRows.value.length)
   focusIndex.value = target
-  const node = grid.value
-  if (node) {
-    const next = virtualScrollTarget(rowOffsets.value, target, node.scrollTop, viewportHeight.value)
-    if (next !== node.scrollTop) node.scrollTop = next
-    scrollTop.value = node.scrollTop
-  }
+  scrollToRow(target)
   void nextTick(() => grid.value?.querySelector<HTMLElement>(`[data-row-index="${target}"]`)?.focus())
 }
 
 onMounted(() => {
+  if (props.page) {
+    window.addEventListener('scroll', onGridScroll, { passive: true })
+    window.addEventListener('resize', onGridScroll)
+  }
   measureGrid()
   reveal(selectedSpanId.value)
   resizeObserver = new ResizeObserver((entries) => {
@@ -301,13 +322,15 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('scroll', onGridScroll)
+  window.removeEventListener('resize', onGridScroll)
   resizeObserver?.disconnect()
   if (frame !== null) cancelAnimationFrame(frame)
 })
 </script>
 
 <template>
-  <div class="tw" :class="{ 'tw--compact': compact, 'tw--inspector': inspector }">
+  <div class="tw" :class="{ 'tw--compact': compact, 'tw--inspector': inspector, 'tw--page': page }">
     <div v-if="inspector" class="tools">
       <h3>Waterfall</h3>
       <div class="find">
@@ -654,6 +677,11 @@ onBeforeUnmount(() => {
 .find button { border: 0; min-height: 24px; padding: 3px; }
 .find button:disabled { opacity: .5; }
 .tw--inspector .tw-grid { max-height: clamp(176px, 36vh, 440px); border-radius: 7px; border-color: var(--border-default); }
+.tw--page .tw-grid { max-height: none; overflow: clip; overscroll-behavior: auto; }
+.tw--page .tw-head-row { top: 74px; }
+@media (max-width: 760px) {
+  .tw--page .tw-head-row { position: relative; top: 0; }
+}
 .tw--inspector .tw-head-row { height: 32px; font-size: 11px; color: var(--text-secondary); font-weight: 600; letter-spacing: 0; text-transform: none; }
 .tw--inspector .tw-tick { font-size: 10px; color: var(--text-secondary); top: 8px; }
 .tw--inspector .tw-row { height: 34px; box-shadow: none; }
@@ -665,7 +693,7 @@ onBeforeUnmount(() => {
 .tw--inspector .tw-match .tw-op { text-decoration: underline 2px var(--accent); text-underline-offset: 3px; }
 .tw--inspector .tw-duration { color: var(--text-primary); font-size: 12px; }
 .tw--inspector .tw-row-error .tw-status { color: color-mix(in srgb, var(--error) 80%, var(--text-primary)); font-size: 11px; font-weight: 600; }
-.tw--inspector .tw-svc { max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); font-size: 11px; }
+.tw--inspector .tw-svc { max-width: min(12cqw, 160px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); font-size: 11px; }
 .tw--inspector .tw-connector { left: auto; transform: translateX(-7px); }
 .tw--inspector .tw-connector::before { content: ''; position: absolute; bottom: 0; height: 17px; width: 1px; background: var(--border-default); }
 .tw--inspector .tw-connector.has-next::before { bottom: -17px; height: 34px; }

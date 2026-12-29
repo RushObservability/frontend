@@ -5,7 +5,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import { apiAvailability } from '../composables/apiAvailability'
 import TraceInspector from '../components/TraceInspector.vue'
-import { collectTraceEvents, type TraceTab } from '../lib/traceInspector'
+import { collectTraceEvents, indexTrace, type TraceTab } from '../lib/traceInspector'
 import { useFeatures } from '../composables/useFeatures'
 import type { RushEvent, Filter, CountBucket, QueryFilter, GroupResult, SavedQuery, TimeseriesBucket, LatencyHeatmapCell, TraceResponse, LogRecord, BubbleUpResponse, ExploreCountKind, ExploreSearchRequest, ExploreSearchResponse, NotebookCellDraft } from '../types'
 import SavedQueries from '../components/SavedQueries.vue'
@@ -28,7 +28,6 @@ import { searchTokens, searchTokenAt, completionPrefix, filterValue, logSearchFi
 import { DEFAULT_LOG_COLUMNS, logColumnValue, logViewFilters, logViewKey, logViewScope, validateLogColumns, type LogView, type LogViewColumn } from '../lib/logViews'
 import { useAuth } from '../composables/useAuth'
 import TraceWaterfall from '../components/TraceWaterfall.vue'
-import { flattenSpans } from '../lib/traceWaterfall'
 import ExploreSearchToolbar from '../components/ExploreSearchToolbar.vue'
 import ExploreResultsState from '../components/ExploreResultsState.vue'
 import QueryDiagnosis from '../components/QueryDiagnosis.vue'
@@ -163,13 +162,10 @@ function resetDetailData() {
   copiedKey.value = null
 }
 
-const expandedTraceSpans = computed(() => flattenSpans(expandedTrace.value?.spans ?? []))
-const spansById = computed(() => new Map(expandedTraceSpans.value.map(span => [span.span_id, span])))
-const traceEntry = computed(() => expandedTraceSpans.value.find(span => !span.parent_span_id || span.parent_span_id === '0000000000000000')
-  ?? expandedTrace.value?.spans?.[0])
+const traceIndex = computed(() => indexTrace(expandedTrace.value))
 const activeSpanId = computed(() => selectedSpanId.value || originalSpanId.value)
-const activeSpanNode = computed(() => spansById.value.get(activeSpanId.value))
-const traceLogs = computed(() => collectTraceEvents(expandedTraceSpans.value, expandedRowData.value))
+const activeSpanNode = computed(() => traceIndex.value.byId.get(activeSpanId.value))
+const traceLogs = computed(() => collectTraceEvents(traceIndex.value.spans, expandedRowData.value))
 
 // ═══ View mode: spans vs logs ═══
 const viewMode = ref<'spans' | 'logs'>('spans')
@@ -2942,8 +2938,8 @@ async function loadTraceData(traceId: string) {
     const trace = await api.getTrace(traceId)
     if (generation !== detailGeneration) return
     expandedTrace.value = trace
-    if (!expandedRowData.value && !activeSpanNode.value && traceEntry.value) {
-      selectedSpanId.value = traceEntry.value.span_id
+    if (!expandedRowData.value && !activeSpanNode.value && traceIndex.value.entry) {
+      selectedSpanId.value = traceIndex.value.entry.span_id
     }
   } catch {
     if (generation === detailGeneration) expandedTrace.value = null
@@ -3803,8 +3799,7 @@ watch([() => route.query.mode, () => route.query.log_view], ([mode, id]) => {
             :trace-id="detailTraceId"
             :loading="expandedTraceLoading"
             :row="expandedRowData"
-            :spans-by-id="spansById"
-            :entry-span="traceEntry"
+            :index="traceIndex"
             :original-id="originalSpanId"
             :active-span-id="activeSpanId"
             :events="traceLogs"

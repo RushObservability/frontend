@@ -1,5 +1,5 @@
 import type { SpanNode } from '../types'
-import { isErrorSpan, isErrorStatus } from './spanStatus'
+import { isErrorStatus } from './spanStatus'
 
 /** One rendered line of the waterfall: a span, its indent, and its child count. */
 export interface WaterfallRow {
@@ -106,8 +106,9 @@ export function isSpanError(span: SpanNode): boolean {
 export function errorSpanInsights(spans: readonly SpanNode[], limit = 10): string[] {
   const counts = new Map<string, number>()
   for (const span of spans) {
-    if (!isErrorSpan(span)) continue
-    const text = `Error in ${span.service_name}: ${span.http_method} ${span.http_path} returned ${span.http_status_code}`
+    if (!isSpanError(span)) continue
+    const result = span.http_status_code ? 'returned ' + span.http_status_code : 'failed'
+    const text = `Error in ${span.service_name}: ${spanOperation(span)} ${result}`
     counts.set(text, (counts.get(text) ?? 0) + 1)
   }
   const groups = [...counts]

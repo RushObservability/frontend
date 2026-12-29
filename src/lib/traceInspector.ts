@@ -1,8 +1,15 @@
-import type { RushEvent, SpanNode } from '../types'
+import type { RushEvent, SpanNode, TraceResponse } from '../types'
 import { isErrorStatus } from './spanStatus'
-import { parseTraceTimestamp, spanOperation } from './traceWaterfall'
+import { flattenSpans, parseTraceTimestamp, spanOperation } from './traceWaterfall'
 
 export type TraceTab = 'overview' | 'attributes' | 'events' | 'metrics' | 'context'
+
+export function indexTrace(trace: TraceResponse | null) {
+  const spans = flattenSpans(trace?.spans ?? [])
+  const byId = new Map(spans.map(span => [span.span_id, span]))
+  const entry = spans.find(s => !s.parent_span_id || s.parent_span_id === '0000000000000000') ?? trace?.spans?.[0]
+  return { spans, byId, entry }
+}
 
 const statusLabels: Record<number, string> = {
   200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 301: 'Moved Permanently',

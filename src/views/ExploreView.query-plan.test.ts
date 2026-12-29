@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import source from './ExploreView.vue?raw'
 import traceViewSource from './TraceView.vue?raw'
+import inspectorSource from '../components/TraceInspector.vue?raw'
 import waterfallComponent from '../components/TraceWaterfall.vue?raw'
 import serviceViewSource from './ServiceDetailView.vue?raw'
 
@@ -41,23 +42,15 @@ describe('Explore query plan', () => {
     expect(source).toContain('scatterHoverPosition')
   })
 
-  // The waterfall moved into <TraceWaterfall> so the standalone trace page renders
-  // the identical timeline. Ordering, depth and collapse behaviour are covered
-  // properly in src/lib/traceWaterfall.test.ts; this only pins the wiring.
-  it('renders the trace waterfall through the shared component', () => {
-    expect(source).toContain("import TraceWaterfall from '../components/TraceWaterfall.vue'")
-    expect(source).toContain('<TraceWaterfall')
-    expect(source).toContain(':active-span-id="activeSpanId"')
-    expect(source).toContain('@select="selectTraceSpan"')
-  })
-
   it('shares one waterfall between Explore and the trace page', () => {
     expect(waterfallComponent).toContain('aria-label="Trace span waterfall"')
     expect(waterfallComponent).toContain("{{ collapsed.size ? 'Expand all' : 'Collapse all' }}")
     expect(waterfallComponent).toContain('class="tw-gridline"')
     expect(waterfallComponent).toContain('buildWaterfallRows(props.trace?.spans ?? [], collapsed.value)')
-    expect(traceViewSource).toContain("import TraceWaterfall from '../components/TraceWaterfall.vue'")
-    expect(traceViewSource).toContain('<TraceWaterfall')
+    expect(source).toContain('<TraceInspector')
+    expect(traceViewSource).toContain('<TraceInspector')
+    expect(inspectorSource).toContain('<TraceWaterfall')
+    expect(inspectorSource).toContain(':active-span-id="activeSpanId"')
   })
 
   it('anchors the latency x-axis to the selected Explore time range', () => {
