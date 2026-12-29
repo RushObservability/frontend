@@ -4,6 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import { useAuth } from '../composables/useAuth'
 import { useTenant } from '../composables/useTenant'
+import ReportRefresh from '../components/ReportRefresh.vue'
+import EmptyState from '../components/EmptyState.vue'
 import DataTable from '../components/DataTable.vue'
 import { TimeSeriesPanel, type TimeSeriesPanelSeries } from '../components/panels'
 import type {
@@ -62,17 +64,14 @@ function selectUsageSection(section: UsageSection) {
 
 const dayPresets = [7, 14, 30, 60, 90]
 
-const emptyUsageResponse = (): UsageResponse => ({
-  usage: [],
-  total: 0,
-  unused: [],
-  cardinality: [],
-})
-
 // Cardinality drill-down state
+const cardinalitySection = ref<HTMLElement>()
+const unusedSection = ref<HTMLElement>()
 const expandedMetric = ref<string | null>(null)
 const labelBreakdown = ref<LabelBreakdownResponse | null>(null)
 const loadingBreakdown = ref(false)
+const breakdownFailed = ref(false)
+let labelRequest = 0
 
 onMounted(async () => {
   if (isAdmin.value && !tenantsLoaded.value) await loadTenants()
@@ -145,7 +144,7 @@ async function loadUsage() {
   if (signalResult.status === 'fulfilled') {
     usage.value = signalResult.value
   } else {
-    usage.value = emptyUsageResponse()
+    usage.value = null
     loadError.value = signalResult.reason?.message || 'Unable to load signal usage.'
   }
   metering.value = ingestResult.status === 'fulfilled' ? ingestResult.value : null
@@ -162,9 +161,19 @@ function reloadUsage() {
   meteringBreakdown.value = null
   tenantMeteringBreakdown.value = null
   tenantRanking.value = null
+  labelRequest++
   expandedMetric.value = null
   labelBreakdown.value = null
   loadUsage()
+}
+
+function refresh() {
+  stats.value = null
+  ingestBuffer.value = null
+  partitionsLoaded.value = false
+  showPartitions.value = false
+  expandedCold.value = {}
+  reloadUsage()
 }
 
 function selectDays(d: number) {
@@ -212,19 +221,19 @@ function toggleCold(signal: string) {
 }
 
 async function toggleMetric(metric: string) {
-  if (expandedMetric.value === metric) {
-    expandedMetric.value = null
-    labelBreakdown.value = null
-    return
-  }
-  expandedMetric.value = metric
+  const request = ++labelRequest
+  expandedMetric.value = expandedMetric.value === metric ? null : metric
+  labelBreakdown.value = null
+  if (!expandedMetric.value) return
   loadingBreakdown.value = true
+  breakdownFailed.value = false
   try {
-    labelBreakdown.value = await api.getLabelBreakdown(metric, selectedUsageScope())
+    const result = await api.getLabelBreakdown(metric, selectedUsageScope())
+    if (request === labelRequest) labelBreakdown.value = result
   } catch {
-    labelBreakdown.value = null
+    if (request === labelRequest) breakdownFailed.value = true
   } finally {
-    loadingBreakdown.value = false
+    if (request === labelRequest) loadingBreakdown.value = false
   }
 }
 
@@ -240,19 +249,19 @@ const selectedUsageTenantLabel = computed(() => selectedUsageTenant.value === al
 const isGlobalUsageScope = computed(() => selectedUsageTenant.value === allTenantsValue)
 const usageGroups = computed(() => [
   {
-    key: 'metric',
+    key: 'metric', section: 'metrics' as const,
     label: 'Metrics',
     description: 'Metric names queried during this window, including the source and query frequency.',
     entries: usageList.value.filter(row => row.signal_type === 'metric'),
   },
   {
-    key: 'span',
-    label: 'APM / Spans',
+    key: 'span', section: 'apm' as const,
+    label: 'APM spans',
     description: 'Application traces explored during this window, grouped by the signal name being queried.',
     entries: usageList.value.filter(row => row.signal_type === 'span'),
   },
   {
-    key: 'log',
+    key: 'log', section: 'logs' as const,
     label: 'Logs',
     description: 'Log searches made during this window, including query frequency, latency, and returned rows.',
     entries: usageList.value.filter(row => row.signal_type === 'log'),
@@ -262,14 +271,7 @@ const unusedList = computed<UnusedMetric[]>(() => usage.value?.unused ?? [])
 const cardinalityList = computed<CardinalityEntry[]>(() => usage.value?.cardinality ?? [])
 const totalTracked = computed(() => usage.value?.total ?? 0)
 const totalSeries = computed(() => cardinalityList.value.reduce((sum, c) => sum + c.series_count, 0))
-const metricInventoryCount = computed(() => new Set([
-  ...usageGroups.value[0]!.entries.map(row => row.signal_name),
-  ...cardinalityList.value.map(row => row.metric_name),
-  ...unusedList.value.map(row => row.metric_name),
-]).size)
-const activeUsageGroup = computed(() => usageGroups.value.find(group => group.key === (
-  activeUsageSection.value === 'apm' ? 'span' : activeUsageSection.value.slice(0, -1)
-)))
+const activeUsageGroup = computed(() => usageGroups.value.find(group => group.section === activeUsageSection.value))
 
 const totalDisk = computed(() => stats.value?.storage.reduce((sum, table) => sum + table.bytes_on_disk, 0) ?? 0)
 const totalRows = computed(() => stats.value?.storage.reduce((sum, table) => sum + table.total_rows, 0) ?? 0)
@@ -311,14 +313,26 @@ const partitionGroups = computed(() => {
 const ingestSignals = computed(() => Object.entries(metering.value?.signals ?? {})
   .map(([signal, counts]) => ({ signal, ...counts }))
   .sort((a, b) => b.bytes_count - a.bytes_count))
-const usageNavigation = computed(() => [
-  { key: 'overview' as UsageSection, label: 'Overview', count: null },
-  { key: 'ingest' as UsageSection, label: 'Ingest', count: metering.value?.totals.events_count ?? null },
-  { key: 'metrics' as UsageSection, label: 'Metrics', count: metricInventoryCount.value },
-  { key: 'apm' as UsageSection, label: 'APM / Spans', count: null },
-  { key: 'logs' as UsageSection, label: 'Logs', count: null },
-])
-const activeUsageLabel = computed(() => usageNavigation.value.find(item => item.key === activeUsageSection.value)?.label ?? 'Overview')
+const usageNavigation = [
+  { key: 'overview', label: 'Overview' },
+  { key: 'ingest', label: 'Ingest' },
+  { key: 'metrics', label: 'Metrics' },
+  { key: 'apm', label: 'APM' },
+  { key: 'logs', label: 'Logs' },
+] as const
+const snapshot = computed(() => {
+  const data = stats.value
+  if (!data) return []
+  return [
+    { name: 'Metrics', count: data.metrics.total_datapoints, rate: data.metrics.datapoints_per_sec, today: data.metrics.datapoints_today, bytes: data.usage?.metrics?.bytes_count },
+    { name: 'Spans', count: data.spans.total_events, rate: data.spans.events_per_sec, today: data.spans.events_today, bytes: data.usage?.traces?.bytes_count },
+    { name: 'Logs', count: data.logs.total_events, rate: data.logs.events_per_sec, today: data.logs.events_today, bytes: data.usage?.logs?.bytes_count },
+  ]
+})
+const byTenant = computed(() => activeUsageSection.value === 'overview' && isGlobalUsageScope.value)
+const timelineFailed = computed(() => byTenant.value
+  ? !tenantMeteringBreakdown.value
+  : !meteringBreakdown.value || (activeUsageSection.value === 'ingest' && !metering.value))
 const ingestChartSeries = computed<TimeSeriesPanelSeries[]>(() => ingestSignals.value.flatMap(signal => {
   const points = (meteringBreakdown.value?.buckets ?? []).flatMap(bucket => {
     const timestamp = new Date(bucket.timestamp).getTime() / 1000
@@ -368,6 +382,21 @@ const overviewIngestSeries = computed<TimeSeriesPanelSeries[]>(() => {
           : []
       }),
     }))
+})
+
+const timeline = computed(() => {
+  const series = activeUsageSection.value === 'overview' ? overviewIngestSeries.value : ingestChartSeries.value
+  let peak = 0
+  for (const row of series) for (const [, bytes] of row.points) peak = Math.max(peak, bytes)
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
+  const index = Math.min(units.length - 1, Math.floor(Math.log2(Math.max(1, peak)) / 10))
+  return {
+    unit: units[index]!,
+    series: index === 0 ? series : series.map(row => ({
+      ...row,
+      points: row.points.map(([time, bytes]): [number, number] => [time, bytes / 1024 ** index]),
+    })),
+  }
 })
 
 function formatBytes(bytes: number): string {
@@ -426,11 +455,11 @@ function tierLabel(tier: string): string {
 }
 
 function signalLabel(signal: string): string {
-  return signal === 'traces' ? 'Traces' : signal.charAt(0).toUpperCase() + signal.slice(1)
+  return signal === 'rum' ? 'RUM' : signal.charAt(0).toUpperCase() + signal.slice(1)
 }
 
 function signalColor(signal: string): string {
-  return signal === 'metrics' ? 'var(--ok)' : signal === 'logs' ? '#5b8dd9' : signal === 'traces' ? 'var(--amber)' : '#9b7dd4'
+  return signal === 'metrics' ? 'var(--ok)' : signal === 'logs' ? '#5b8dd9' : signal === 'traces' ? 'var(--method-patch)' : 'var(--warning)'
 }
 
 const breakdownTotal = computed(() => {
@@ -451,486 +480,286 @@ function formatDate(ts: string): string {
 
 function cardinalityPct(count: number): number {
   const max = cardinalityList.value[0]?.series_count || 1
-  return Math.max(2, (count / max) * 100)
+  return Math.min(100, (count / max) * 100)
 }
 
-function cardinalityLevel(count: number): string {
-  if (count >= 1000) return 'card-high'
-  if (count >= 100) return 'card-medium'
-  return 'card-low'
-}
-
-// Treemap colors
-const treemapColors = [
-  '#e2884d', '#5b8dd9', '#4caf7c', '#d4605a', '#9c6ade',
-  '#e0a030', '#47a3a3', '#c45ea0', '#7c8ea0', '#6bbf6b',
-]
-
-function treemapPct(label: LabelCardinality): number {
+function labelShare(label: LabelCardinality): number {
   if (!breakdownTotal.value) return 0
   return (label.unique_values / breakdownTotal.value) * 100
 }
 </script>
 
 <template>
-  <div class="usage-view">
-    <header class="usage-header">
-      <h1>Signal Usage</h1>
-      <p class="subtitle">Track which metrics, spans, and logs are being queried</p>
+  <div class="report-page usage-view">
+    <header class="report-header">
+      <h1>Usage</h1>
+      <div class="report-controls">
+        <select v-if="isAdmin" v-model="selectedUsageTenant" aria-label="Ingest tenant" @change="reloadUsage">
+          <option :value="allTenantsValue">All tenants</option>
+          <option v-for="name in usageTenantOptions" :key="name" :value="name">{{ name }}</option>
+        </select>
+        <div class="usage-lookback" role="group" aria-label="Lookback">
+          <button v-for="d in dayPresets" :key="d" :aria-pressed="daysBack === d" @click="selectDays(d)">{{ d }}d</button>
+        </div>
+        <ReportRefresh :disabled="loadingUsage" @click="refresh" />
+      </div>
+      <p class="report-summary">{{ selectedUsageTenantLabel }} · Last {{ daysBack }} days<template v-if="usage"> · {{ totalTracked.toLocaleString() }} tracked signals</template></p>
     </header>
-
-    <div v-if="loadError" class="usage-load-error" role="alert">
-      <span>{{ loadError }}</span>
-      <button type="button" @click="reloadUsage">Retry</button>
-    </div>
-
-    <div class="usage-navigation-shell">
-      <div class="usage-detail-head">
-        <div>
-          <div class="section-kicker">Usage analysis · selected window</div>
-          <h2>{{ activeUsageLabel }}</h2>
-          <p>Move between collection and signal families. Metric usage, cardinality, and unused metrics stay together.</p>
-        </div>
-        <div class="usage-header-filters">
-          <label v-if="isAdmin" class="usage-tenant-filter">
-            <span class="usage-control-label">Tenant</span>
-            <select v-model="selectedUsageTenant" aria-label="Ingest tenant" @change="reloadUsage">
-              <option :value="allTenantsValue">All tenants</option>
-              <option v-for="tenantName in usageTenantOptions" :key="tenantName" :value="tenantName">
-                {{ tenantName }}
-              </option>
-            </select>
-          </label>
-          <div class="usage-lookback" role="group" aria-label="Lookback">
-            <span class="usage-control-label">Lookback</span>
-            <div class="btn-group">
-              <button
-                v-for="d in dayPresets"
-                :key="d"
-                type="button"
-                :class="{ active: daysBack === d }"
-                :aria-pressed="daysBack === d"
-                @click="selectDays(d)"
-              >
-                {{ d }}d
-              </button>
-            </div>
-          </div>
-        </div>
+    <div class="report-panel">
+      <div class="report-bar">
+        <nav class="report-tabs usage-subnav" aria-label="Usage sections">
+          <button v-for="item in usageNavigation" :key="item.key" class="usage-subnav-item"
+            :class="{ active: activeUsageSection === item.key }"
+            :aria-current="activeUsageSection === item.key ? 'page' : undefined" @click="selectUsageSection(item.key)">
+            <span class="usage-subnav-label">{{ item.label }}</span>
+          </button>
+        </nav>
+        <RouterLink v-if="isAdmin" class="report-link" :to="{ name: 'capacity' }">Capacity <span aria-hidden="true">→</span></RouterLink>
       </div>
-      <nav class="usage-subnav" aria-label="Usage sections">
-        <button
-          v-for="item in usageNavigation"
-          :key="item.key"
-          type="button"
-          class="usage-subnav-item"
-          :class="{ active: activeUsageSection === item.key }"
-          :aria-current="activeUsageSection === item.key ? 'page' : undefined"
-          @click="selectUsageSection(item.key)"
-        >
-          <span class="usage-subnav-label">{{ item.label }}</span>
-          <span v-if="item.count !== null" class="usage-subnav-count mono">{{ item.key === 'ingest' ? formatCount(item.count) : item.count }}</span>
-        </button>
-      </nav>
-    </div>
-
-    <!-- The former Settings → Stats overview now lives here, above the
-         query-usage detail so operators get system context before drilling in. -->
-    <div v-if="statsFailed && activeUsageSection === 'overview'" class="usage-load-error" role="alert">
-      <span>Could not load the collection snapshot.</span>
-      <button type="button" @click="loadStats">Retry</button>
-    </div>
-    <section v-if="stats && activeUsageSection === 'overview'" class="stats-snapshot">
-      <div class="section-heading-row">
-        <div>
-          <div class="section-kicker">System footprint · {{ activeTenantName || 'active tenant' }}</div>
-          <h2>Collection and storage</h2>
-          <p>Collection totals and rates cover the last hour. Storage shows the current footprint.</p>
-        </div>
-        <span class="scope-chip"><span class="scope-dot"></span> tenant scoped</span>
-      </div>
-
-      <div class="stats-snapshot-grid">
-        <article class="stats-snapshot-card">
-          <div class="snapshot-label"><span class="snapshot-dot snapshot-dot-metrics"></span>Metrics</div>
-          <strong>{{ formatCount(stats.metrics.total_datapoints) }}</strong>
-          <span>{{ formatRate(stats.metrics.datapoints_per_sec) }} · {{ formatCount(stats.metrics.unique_series) }} series</span>
-          <small v-if="stats.usage?.metrics">{{ formatBytes(stats.usage.metrics.bytes_count) }} ingested today</small>
-        </article>
-        <article class="stats-snapshot-card">
-          <div class="snapshot-label"><span class="snapshot-dot snapshot-dot-traces"></span>Spans</div>
-          <strong>{{ formatCount(stats.spans.total_events) }}</strong>
-          <span>{{ formatRate(stats.spans.events_per_sec) }} · {{ formatCount(stats.spans.events_today) }} today</span>
-          <small v-if="stats.usage?.traces">{{ formatBytes(stats.usage.traces.bytes_count) }} ingested today</small>
-        </article>
-        <article class="stats-snapshot-card">
-          <div class="snapshot-label"><span class="snapshot-dot snapshot-dot-logs"></span>Logs</div>
-          <strong>{{ formatCount(stats.logs.total_events) }}</strong>
-          <span>{{ formatRate(stats.logs.events_per_sec) }} · {{ formatCount(stats.logs.events_today) }} today</span>
-          <small v-if="stats.usage?.logs">{{ formatBytes(stats.usage.logs.bytes_count) }} ingested today</small>
-        </article>
-        <article class="stats-snapshot-card stats-snapshot-card--storage">
-          <div class="snapshot-label"><span class="snapshot-dot snapshot-dot-storage"></span>Storage</div>
-          <strong>{{ formatBytes(totalDisk) }}</strong>
-          <span>{{ formatCount(totalRows) }} rows · {{ overallCompression }} compression</span>
-          <small>{{ objectStoreEnabled ? `${formatBytes(totalLocal)} local · ${formatBytes(totalObjectStore)} object store` : 'all data local' }}</small>
-        </article>
-      </div>
-
-      <div v-if="isAdmin && ingestBuffer" class="ingest-status" :class="{ 'ingest-status--backlog': ingestBuffer.pending_count > 0 }">
-        <span class="ingest-status-label">Ingest buffer</span>
-        <span class="mono ingest-status-backend">{{ ingestBuffer.backend }}</span>
-        <span class="ingest-status-separator">·</span>
-        <template v-if="ingestBuffer.pending_count > 0">
-          <strong class="mono">{{ ingestBuffer.pending_count }} pending</strong>
-          <span class="mono">{{ formatBytes(ingestBuffer.pending_bytes) }} / {{ formatBytes(ingestBuffer.max_bytes) }} ({{ ingestBuffer.used_pct.toFixed(1) }}%)</span>
-          <span v-if="ingestBuffer.oldest_age_secs > 0" class="mono">oldest {{ ingestBuffer.oldest_age_secs >= 60 ? Math.round(ingestBuffer.oldest_age_secs / 60) + 'm' : Math.round(ingestBuffer.oldest_age_secs) + 's' }}</span>
-          <span class="ingest-status-note">ClickHouse is catching up</span>
-        </template>
-        <span v-else class="mono ingest-status-ok">empty · writing directly to ClickHouse</span>
-      </div>
-
-      <button type="button" class="storage-toggle" :aria-expanded="showStorage" @click="showStorage = !showStorage">
-        <span><span class="section-kicker">Retention footprint</span><b>Storage details</b></span>
-        <span class="storage-toggle-meta mono">{{ stats.storage.length }} tables · {{ showStorage ? 'hide' : 'inspect' }} <span :class="{ rotated: showStorage }">⌄</span></span>
-      </button>
-
-      <Transition name="usage-expand">
-        <div v-if="showStorage" class="storage-detail-panel">
-          <div class="tier-summary">
-            <div class="tier-summary-head"><span class="tier-summary-title">Storage tiers</span><span class="mono tier-summary-note">{{ objectStoreEnabled ? 'object store enabled' : 'object-store tiering not configured' }}</span></div>
-            <div class="tier-bar"><div class="tier-seg tier-seg-local" :style="{ width: `${localPct}%` }"></div><div v-if="objectStoreEnabled" class="tier-seg tier-seg-object" :style="{ width: `${100 - localPct}%` }"></div></div>
-            <div class="tier-legend"><span><i class="tier-dot tier-dot-local"></i>local {{ formatBytes(totalLocal) }} · {{ localPct.toFixed(1) }}%</span><span v-if="objectStoreEnabled"><i class="tier-dot tier-dot-object"></i>object store {{ formatBytes(totalObjectStore) }} · {{ (100 - localPct).toFixed(1) }}%</span></div>
-          </div>
-          <div class="storage-table-wrap">
-            <DataTable class="storage-table" bare><thead><tr><th>Table</th><th>Rows</th><th>Disk</th><th>Compressed</th><th>Uncompressed</th><th>Ratio</th></tr></thead><tbody>
-              <tr v-for="table in stats.storage" :key="table.table_name"><td class="mono">{{ table.table_name }}</td><td class="mono">{{ formatCount(table.total_rows) }}</td><td class="mono">{{ formatBytes(table.bytes_on_disk) }}</td><td class="mono">{{ formatBytes(table.compressed_bytes) }}</td><td class="mono">{{ formatBytes(table.uncompressed_bytes) }}</td><td class="mono">{{ compressionRatio(table) }}</td></tr>
-              <tr class="storage-total"><td>Total</td><td class="mono">{{ formatCount(totalRows) }}</td><td class="mono">{{ formatBytes(totalDisk) }}</td><td class="mono">{{ formatBytes(totalCompressed) }}</td><td class="mono">{{ formatBytes(totalUncompressed) }}</td><td class="mono">{{ overallCompression }}</td></tr>
-            </tbody></DataTable>
-          </div>
-          <button v-if="isAdmin" type="button" class="partition-toggle" :aria-expanded="showPartitions" @click="togglePartitions"><span :class="{ rotated: showPartitions }">⌄</span>Partitions · local vs object store and retention timing</button>
-          <div v-if="isAdmin && showPartitions" class="partition-panel">
-            <div v-if="loadingPartitions" class="partition-message mono">Loading partitions…</div>
-            <div v-else-if="partitionsError" class="partition-message mono">{{ partitionsError }}</div>
-            <div v-else-if="!partitionGroups.length" class="partition-message mono">No partitions reported.</div>
-            <template v-else>
-              <div v-for="group in partitionGroups" :key="group.signal" class="partition-group">
-                <div class="partition-group-head"><b>{{ group.signal }}</b><span class="mono">{{ group.partitionCount }} partitions · move {{ group.moveAfter }}d · keep {{ group.retention }}d</span></div>
-                <div class="tier-bar"><div class="tier-seg tier-seg-local" :style="{ width: `${group.localPct}%` }"></div><div class="tier-seg tier-seg-object" :style="{ width: `${100 - group.localPct}%` }"></div></div>
-                <div class="partition-tier-legend mono">local {{ formatBytes(group.bytesLocal) }} · S3 {{ formatBytes(group.bytesCold) }} · {{ group.cold.length }} cold</div>
-                <div v-if="group.hot.length" class="partition-table-wrap"><DataTable class="storage-table partition-table" bare><thead><tr><th>Partition</th><th>Local</th><th>Object store</th><th>Tier</th><th>Moves</th><th>Deletes</th></tr></thead><tbody><tr v-for="partition in group.hot" :key="partition.table + partition.partition"><td class="mono">{{ partition.partition }}</td><td class="mono">{{ partition.bytes_local ? formatBytes(partition.bytes_local) : '—' }}</td><td class="mono">{{ partition.bytes_object_store ? formatBytes(partition.bytes_object_store) : '—' }}</td><td><span class="tier-pill" :class="`tier-pill-${partition.tier}`">{{ tierLabel(partition.tier) }}</span></td><td class="mono">{{ untilLabel(partition.move_at_estimate) }}</td><td class="mono">{{ untilLabel(partition.delete_at) }}</td></tr></tbody></DataTable></div>
-                <button v-if="group.cold.length" type="button" class="cold-summary" @click="toggleCold(group.signal)"><span :class="{ rotated: expandedCold[group.signal] }">⌄</span><span class="mono">{{ group.cold.length }} partitions on S3 ({{ formatBytes(group.bytesCold) }})</span><span class="mono">deleting {{ untilLabel(group.coldDeleteMin) }} … {{ untilLabel(group.coldDeleteMax) }}</span></button>
-                <div v-if="expandedCold[group.signal]" class="cold-list"><div v-for="partition in group.cold" :key="partition.table + partition.partition" class="cold-row mono"><span>{{ partition.partition }}</span><span>{{ formatBytes(partition.bytes_object_store) }}</span><span>{{ untilLabel(partition.delete_at) }}</span></div></div>
+      <EmptyState v-if="loadError" tone="error" icon="!" title="Signal usage unavailable" :description="loadError" compact>
+        <template #action><button class="report-button" @click="reloadUsage">Retry</button></template>
+      </EmptyState>
+      <EmptyState v-if="loadingUsage" tone="loading" title="Loading usage…" compact />
+      <template v-else>
+        <section v-if="activeUsageSection === 'overview' || activeUsageSection === 'ingest'" class="ingest-board">
+          <div class="usage-timeline">
+            <TimeSeriesPanel
+              :class="activeUsageSection === 'overview' ? 'usage-overview-ingest-panel' : 'ingest-timeline-panel'"
+              :title="byTenant ? 'Ingestion by tenant' : activeUsageSection === 'ingest' ? 'Ingestion by signal' : 'Ingestion over time'"
+              description="Volume received in each interval. Hover over the chart to inspect a specific interval."
+              :range-label="ingestInterval === 'hour' ? 'Hourly' : 'Daily'"
+              :series="timeline.series" :bucket-seconds="ingestBucketSeconds" :time-domain="selectedTimeDomain"
+              :unit="timeline.unit" display-mode="stacked-bars"
+              :error="timelineFailed ? 'Ingestion history unavailable.' : null"
+              empty-title="No ingestion in this window" empty-message="Try a wider time range or another tenant."
+            />
+            <section v-if="metering" class="usage-volume" aria-label="Volume by signal">
+              <h2>Ingested</h2>
+              <div class="usage-total">
+                <strong>{{ formatBytes(metering.totals.bytes_count) }}</strong>
+                <span>{{ formatCount(metering.totals.events_count) }} events</span>
               </div>
-            </template>
+              <div v-for="row in ingestSignals" :key="row.signal" class="usage-signal">
+                <div><strong>{{ signalLabel(row.signal) }}</strong><span>{{ formatCount(row.events_count) }} events</span><span class="report-number">{{ formatBytes(row.bytes_count) }}</span></div>
+                <span class="report-track" aria-hidden="true"><span :style="{ width: row.bytes_count / Math.max(1, metering.totals.bytes_count) * 100 + '%', background: signalColor(row.signal) }"></span></span>
+              </div>
+              <p v-if="!ingestSignals.length">No signal breakdown available.</p>
+            </section>
+            <EmptyState v-else title="Ingest totals unavailable" compact />
           </div>
-        </div>
-      </Transition>
-    </section>
+          <p v-if="timelineFailed || !metering" class="report-note">Some ingest data couldn’t be loaded. <button class="report-action" @click="reloadUsage">Retry</button></p>
+        </section>
 
-    <!-- Ingest volume is kept separate from query usage so an operator can
-         distinguish collection cost from exploration. -->
-    <section v-if="metering && activeUsageSection === 'ingest'" class="ingest-board">
-      <div class="section-heading-row">
-        <div>
-          <div class="section-kicker">{{ isGlobalUsageScope ? 'Global ingest' : 'Tenant ingest' }} · {{ selectedUsageTenantLabel }}</div>
-          <h2>Ingest footprint</h2>
-          <p>{{ isGlobalUsageScope ? 'Combined ingestion from every tenant during the selected window.' : `Ingestion from ${selectedUsageTenantLabel} during the selected window.` }}</p>
-        </div>
-        <span class="scope-chip" :class="{ 'scope-chip--global': isGlobalUsageScope }"><span class="scope-dot"></span>{{ isGlobalUsageScope ? 'all tenants' : 'tenant scoped' }}</span>
-      </div>
+        <section v-if="activeUsageSection === 'ingest' && isAdmin && isGlobalUsageScope" class="tenant-ranking-section">
+          <div class="report-intro"><h2>Ingestion by tenant</h2><p>Up to 25 tenants by bytes received during the selected window.</p></div>
+          <DataTable v-if="tenantRanking?.tenants.length" class="tenant-ranking-table" bare>
+            <thead><tr><th>Tenant</th><th class="num">Events</th><th class="num">Ingested</th><th>Signal mix</th></tr></thead>
+            <tbody>
+              <tr v-for="tenant in tenantRanking.tenants" :key="tenant.tenant_id">
+                <td><strong>{{ tenant.tenant_id }}</strong></td>
+                <td class="num" data-label="Events">{{ formatCount(tenant.events_count) }}</td>
+                <td class="num" data-label="Ingested">{{ formatBytes(tenant.bytes_count) }}</td>
+                <td><div class="tenant-mix"><span v-for="[key, counts] in Object.entries(tenant.signals).sort((a, b) => b[1].bytes_count - a[1].bytes_count)" :key="key"><i :style="{ background: signalColor(key) }"></i>{{ signalLabel(key) }} {{ formatBytes(counts.bytes_count) }}</span></div></td>
+              </tr>
+            </tbody>
+          </DataTable>
+          <EmptyState v-else-if="!tenantRanking" title="Tenant ranking unavailable" compact>
+            <template #action><button class="report-button" @click="reloadUsage">Retry</button></template>
+          </EmptyState>
+          <p v-else class="report-note">No tenants sent data in this window.</p>
+        </section>
 
-      <div class="ingest-summary-grid">
-        <div class="ingest-summary-card">
-          <span class="summary-label">Ingested</span>
-          <strong>{{ formatBytes(metering.totals.bytes_count) }}</strong>
-          <small>{{ formatCount(metering.totals.events_count) }} events</small>
-        </div>
-        <div class="ingest-summary-card">
-          <span class="summary-label">Signals active</span>
-          <strong>{{ ingestSignals.length }}</strong>
-          <small>logs, traces, metrics, or RUM</small>
-        </div>
-        <div class="ingest-summary-card ingest-summary-card--accent">
-          <span class="summary-label">Largest stream</span>
-          <strong>{{ ingestSignals[0] ? signalLabel(ingestSignals[0].signal) : '—' }}</strong>
-          <small>{{ ingestSignals[0] ? formatBytes(ingestSignals[0].bytes_count) : 'No ingest yet' }}</small>
-        </div>
-      </div>
-
-      <div class="ingest-analysis-grid">
-        <div class="ingest-panel">
-          <div class="panel-heading">
-            <div><span class="section-kicker">Composition</span><h3>Volume by signal</h3></div>
-            <span class="panel-meta mono">bytes</span>
+        <template v-if="activeUsageSection === 'overview'">
+          <div v-if="usage" class="query-overview">
+            <div><h2>Query activity</h2><p>Last {{ daysBack }} days</p></div>
+            <button v-for="group in usageGroups" :key="group.key" @click="selectUsageSection(group.section)">
+              {{ group.label }} <span aria-hidden="true">→</span>
+              <strong>{{ group.entries.length.toLocaleString() }} {{ group.entries.length === 1 ? 'entry' : 'entries' }}</strong>
+            </button>
           </div>
-          <div v-if="ingestSignals.length" class="signal-volume-list">
-            <div v-for="row in ingestSignals" :key="row.signal" class="signal-volume-row">
-              <div class="signal-volume-label"><span class="signal-dot" :style="{ background: signalColor(row.signal) }"></span><span>{{ signalLabel(row.signal) }}</span><span class="mono">{{ formatBytes(row.bytes_count) }}</span></div>
-              <div class="signal-volume-track"><span :style="{ width: `${Math.max(2, row.bytes_count / Math.max(1, metering.totals.bytes_count) * 100)}%`, background: signalColor(row.signal) }"></span></div>
-              <div class="signal-volume-foot mono">{{ formatCount(row.events_count) }} events</div>
+          <p v-if="totalTracked > usageList.length" class="report-note">Activity shows the {{ usageList.length }} most recent signal and source pairs across all three tabs.</p>
+          <EmptyState v-if="statsFailed" tone="error" icon="!" title="Collection snapshot unavailable" compact>
+            <template #action><button class="report-button" @click="loadStats">Retry</button></template>
+          </EmptyState>
+          <section v-if="stats" class="stats-snapshot">
+            <div class="report-intro">
+              <h2>Collection snapshot <span>· {{ activeTenantName }}</span></h2>
+              <p>Rates cover the last hour for the active tenant. Report filters don’t change this snapshot.</p>
+            </div>
+            <DataTable bare class="snapshot-table">
+              <thead><tr><th>Signal</th><th class="num">Last hour</th><th class="num">Rate</th><th class="num">Events today</th><th class="num">Bytes today</th></tr></thead>
+              <tbody>
+                <tr v-for="row in snapshot" :key="row.name">
+                  <td><strong>{{ row.name }}</strong><span v-if="row.name === 'Metrics'"> · {{ formatCount(stats.metrics.unique_series) }} series</span></td>
+                  <td class="num" data-label="Last hour">{{ formatCount(row.count) }}</td>
+                  <td class="num" data-label="Rate">{{ formatRate(row.rate) }}</td>
+                  <td class="num" data-label="Events today">{{ row.today == null ? '—' : formatCount(row.today) }}</td>
+                  <td class="num" data-label="Bytes today">{{ row.bytes == null ? '—' : formatBytes(row.bytes) }}</td>
+                </tr>
+              </tbody>
+            </DataTable>
+            <div class="storage-summary">
+              <button class="report-action" :aria-expanded="showStorage" @click="showStorage = !showStorage">Storage details <span aria-hidden="true">{{ showStorage ? '▾' : '▸' }}</span></button>
+              <strong>{{ formatBytes(totalDisk) }}</strong>
+              <span>{{ formatCount(totalRows) }} rows · {{ stats.storage.length }} tables · {{ overallCompression }} compression</span>
+              <span v-if="objectStoreEnabled">{{ formatBytes(totalLocal) }} local · {{ formatBytes(totalObjectStore) }} object store</span>
+              <span v-else>Local storage</span>
+            </div>
+            <Transition name="usage-expand">
+              <div v-if="showStorage" class="storage-detail-panel">
+                <div class="tier-summary">
+                  <div class="tier-summary-head"><span class="tier-summary-title">Storage tiers</span><span class="mono tier-summary-note">{{ objectStoreEnabled ? 'object store enabled' : 'object-store tiering not configured' }}</span></div>
+                  <div class="tier-bar"><div class="tier-seg tier-seg-local" :style="{ width: `${localPct}%` }"></div><div v-if="objectStoreEnabled" class="tier-seg tier-seg-object" :style="{ width: `${100 - localPct}%` }"></div></div>
+                  <div class="tier-legend"><span><i class="tier-dot tier-dot-local"></i>local {{ formatBytes(totalLocal) }} · {{ localPct.toFixed(1) }}%</span><span v-if="objectStoreEnabled"><i class="tier-dot tier-dot-object"></i>object store {{ formatBytes(totalObjectStore) }} · {{ (100 - localPct).toFixed(1) }}%</span></div>
+                </div>
+                <div class="storage-table-wrap">
+                  <DataTable class="storage-table" bare><thead><tr><th>Table</th><th>Rows</th><th>Disk</th><th>Compressed</th><th>Uncompressed</th><th>Ratio</th></tr></thead><tbody>
+                    <tr v-for="table in stats.storage" :key="table.table_name"><td class="mono">{{ table.table_name }}</td><td data-label="Rows" class="mono">{{ formatCount(table.total_rows) }}</td><td data-label="Disk" class="mono">{{ formatBytes(table.bytes_on_disk) }}</td><td data-label="Compressed" class="mono">{{ formatBytes(table.compressed_bytes) }}</td><td data-label="Uncompressed" class="mono">{{ formatBytes(table.uncompressed_bytes) }}</td><td data-label="Ratio" class="mono">{{ compressionRatio(table) }}</td></tr>
+                    <tr class="storage-total"><td>Total</td><td data-label="Rows" class="mono">{{ formatCount(totalRows) }}</td><td data-label="Disk" class="mono">{{ formatBytes(totalDisk) }}</td><td data-label="Compressed" class="mono">{{ formatBytes(totalCompressed) }}</td><td data-label="Uncompressed" class="mono">{{ formatBytes(totalUncompressed) }}</td><td data-label="Ratio" class="mono">{{ overallCompression }}</td></tr>
+                  </tbody></DataTable>
+                </div>
+                <button v-if="isAdmin" type="button" class="partition-toggle" :aria-expanded="showPartitions" @click="togglePartitions"><span :class="{ rotated: showPartitions }">⌄</span>Partitions · local vs object store and retention timing</button>
+                <div v-if="isAdmin && showPartitions" class="partition-panel">
+                  <div v-if="loadingPartitions" class="partition-message mono">Loading partitions…</div>
+                  <div v-else-if="partitionsError" class="partition-message mono">{{ partitionsError }}</div>
+                  <div v-else-if="!partitionGroups.length" class="partition-message mono">No partitions reported.</div>
+                  <template v-else>
+                    <div v-for="group in partitionGroups" :key="group.signal" class="partition-group">
+                      <div class="partition-group-head"><b>{{ group.signal }}</b><span class="mono">{{ group.partitionCount }} partitions · move {{ group.moveAfter }}d · keep {{ group.retention }}d</span></div>
+                      <div class="tier-bar"><div class="tier-seg tier-seg-local" :style="{ width: `${group.localPct}%` }"></div><div class="tier-seg tier-seg-object" :style="{ width: `${100 - group.localPct}%` }"></div></div>
+                      <div class="partition-tier-legend mono">local {{ formatBytes(group.bytesLocal) }} · S3 {{ formatBytes(group.bytesCold) }} · {{ group.cold.length }} cold</div>
+                      <div v-if="group.hot.length" class="partition-table-wrap"><DataTable class="storage-table partition-table" bare><thead><tr><th>Partition</th><th>Local</th><th>Object store</th><th>Tier</th><th>Moves</th><th>Deletes</th></tr></thead><tbody><tr v-for="partition in group.hot" :key="partition.table + partition.partition"><td class="mono">{{ partition.partition }}</td><td data-label="Local" class="mono">{{ partition.bytes_local ? formatBytes(partition.bytes_local) : '—' }}</td><td data-label="Object store" class="mono">{{ partition.bytes_object_store ? formatBytes(partition.bytes_object_store) : '—' }}</td><td data-label="Tier"><span class="tier-pill" :class="`tier-pill-${partition.tier}`">{{ tierLabel(partition.tier) }}</span></td><td data-label="Moves" class="mono">{{ untilLabel(partition.move_at_estimate) }}</td><td data-label="Deletes" class="mono">{{ untilLabel(partition.delete_at) }}</td></tr></tbody></DataTable></div>
+                      <button v-if="group.cold.length" type="button" class="cold-summary" :aria-expanded="!!expandedCold[group.signal]" @click="toggleCold(group.signal)"><span :class="{ rotated: expandedCold[group.signal] }">⌄</span><span class="mono">{{ group.cold.length }} partitions on S3 ({{ formatBytes(group.bytesCold) }})</span><span class="mono">deleting {{ untilLabel(group.coldDeleteMin) }} … {{ untilLabel(group.coldDeleteMax) }}</span></button>
+                      <div v-if="expandedCold[group.signal]" class="cold-list"><div v-for="partition in group.cold" :key="partition.table + partition.partition" class="cold-row mono"><span>{{ partition.partition }}</span><span>{{ formatBytes(partition.bytes_object_store) }}</span><span>{{ untilLabel(partition.delete_at) }}</span></div></div>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </Transition>
+            <div class="ingest-status" v-if="isAdmin && ingestBuffer">
+              <strong>Ingest buffer</strong>
+              <span>{{ ingestBuffer.backend }}</span>
+              <template v-if="ingestBuffer.pending_count">
+                <span>{{ ingestBuffer.pending_count.toLocaleString() }} pending · {{ formatBytes(ingestBuffer.pending_bytes) }} / {{ formatBytes(ingestBuffer.max_bytes) }} ({{ ingestBuffer.used_pct.toFixed(1) }}%)</span>
+                <span>Oldest {{ Math.round(ingestBuffer.oldest_age_secs) }}s</span>
+              </template>
+              <span v-else>Empty</span>
+            </div>
+          </section>
+        </template>
+
+        <section v-if="usage && activeUsageGroup" class="usage-section usage-section--signal">
+          <div class="report-intro">
+            <h2>{{ activeUsageGroup.key === 'metric' ? 'Queried metrics' : activeUsageGroup.key === 'log' ? 'Log searches' : 'APM queries' }}</h2>
+            <p>{{ activeUsageGroup.description }}</p>
+            <p v-if="totalTracked > usageList.length">Showing matches from the latest {{ usageList.length }} of {{ totalTracked.toLocaleString() }} tracked signals across all types.</p>
+            <div v-if="activeUsageSection === 'metrics'" class="metric-jumps">
+              <button class="report-action" @click="cardinalitySection?.scrollIntoView()">Cardinality · {{ formatCount(totalSeries) }} series ↓</button>
+              <button class="report-action" @click="unusedSection?.scrollIntoView()">Unused metrics · {{ unusedList.length }} ↓</button>
             </div>
           </div>
-          <div v-else class="inline-empty">No ingest has been recorded in this window.</div>
-        </div>
-
-        <TimeSeriesPanel
-          class="ingest-timeline-panel"
-          title="Ingest over time"
-          description="Bytes received in each interval, stacked by signal. Hover over a bucket to compare its logs, traces, metrics, and RUM volume."
-          :range-label="`${daysBack}d`"
-          display-mode="stacked-bars"
-          :bucket-seconds="ingestBucketSeconds"
-          :time-domain="selectedTimeDomain"
-          :series="ingestChartSeries"
-          unit="B"
-          empty-title="No ingest buckets"
-          empty-message="No ingest was recorded in the selected window."
-        />
-      </div>
-    </section>
-
-    <section v-if="activeUsageSection === 'ingest' && isAdmin && isGlobalUsageScope && tenantRanking?.tenants.length" class="tenant-ranking-section">
-      <div class="section-heading-row">
-        <div><div class="section-kicker">Admin view · all tenants</div><h2>Collection load by tenant</h2><p>Use this ranking to spot noisy tenants before they dominate shared capacity.</p></div>
-        <span class="scope-chip scope-chip--global"><span class="scope-dot"></span> global read</span>
-      </div>
-      <div class="tenant-ranking-table-wrap">
-        <DataTable class="tenant-ranking-table" bare>
-          <thead><tr><th>Tenant</th><th class="num">Events</th><th class="num">Ingest</th><th>Signal mix</th></tr></thead>
-          <tbody>
-            <tr v-for="tenant in tenantRanking.tenants" :key="tenant.tenant_id">
-              <td><span class="tenant-name-cell">{{ tenant.tenant_id }}</span></td>
-              <td class="num mono">{{ formatCount(tenant.events_count) }}</td>
-              <td class="num mono">{{ formatBytes(tenant.bytes_count) }}</td>
-              <td><div class="tenant-signal-mix"><span v-for="row in Object.entries(tenant.signals).sort((a, b) => b[1].bytes_count - a[1].bytes_count)" :key="row[0]" class="tenant-signal-pill" :style="{ '--pill-color': signalColor(row[0]) }">{{ signalLabel(row[0]) }} {{ formatBytes(row[1].bytes_count) }}</span></div></td>
-            </tr>
-          </tbody>
-        </DataTable>
-      </div>
-    </section>
-
-    <div v-if="loadingUsage" class="loading-state">Loading usage data...</div>
-
-    <section v-else-if="usage" class="usage-detail">
-      <section v-if="activeUsageSection === 'overview'" class="usage-overview-section">
-        <div class="usage-section-heading">
-          <div>
-            <div class="section-kicker">Query behavior</div>
-            <h2>Query activity overview</h2>
-            <p>Use the sub-navigation above to inspect one signal family at a time.</p>
-          </div>
-        </div>
-        <div class="summary-row">
-        <div class="summary-card">
-          <div class="summary-value">{{ totalTracked }}</div>
-          <div class="summary-label">Tracked signals</div>
-        </div>
-        <div class="summary-card">
-          <div class="summary-value">{{ totalSeries.toLocaleString() }}</div>
-          <div class="summary-label">Total series</div>
-        </div>
-        <div class="summary-card">
-          <div class="summary-value">{{ cardinalityList.length }}</div>
-          <div class="summary-label">Unique metrics</div>
-        </div>
-        <div class="summary-card">
-          <div class="summary-value">{{ unusedList.length }}</div>
-          <div class="summary-label">Unused metrics</div>
-        </div>
-        </div>
-      </section>
-
-      <TimeSeriesPanel
-        v-if="activeUsageSection === 'overview'"
-        class="usage-overview-ingest-panel"
-        :title="isGlobalUsageScope ? 'Ingestion by tenant' : `Ingestion for ${selectedUsageTenantLabel}`"
-        :description="isGlobalUsageScope
-          ? 'Each bucket is the total bytes received. Tenant series stack to the combined ingestion total.'
-          : `Bytes received from ${selectedUsageTenantLabel} in each interval.`"
-        :range-label="`${daysBack}d`"
-        display-mode="stacked-bars"
-        :bucket-seconds="ingestBucketSeconds"
-        :time-domain="selectedTimeDomain"
-        :series="overviewIngestSeries"
-        unit="B"
-        empty-title="No ingestion in this window"
-        :empty-message="isGlobalUsageScope ? 'No tenants sent data during the selected window.' : `${selectedUsageTenantLabel} did not send data during the selected window.`"
-      />
-
-      <!-- Keep each query family in its own surface so operators can scan one
-           signal type without sorting through a mixed table. Metrics also owns
-           inventory health because cardinality and unused series are metric-only. -->
-      <section v-if="activeUsageGroup" class="usage-section usage-section--signal">
-        <div class="usage-section-heading">
-          <div>
-            <div class="section-kicker">Query activity · {{ activeUsageGroup.key === 'span' ? 'apm' : activeUsageGroup.key }}</div>
-            <h2>
-              {{ activeUsageGroup.key === 'metric' ? 'Queried metrics' : activeUsageGroup.label }}
-              <span v-if="activeUsageGroup.key === 'metric'" class="badge-count">{{ activeUsageGroup.entries.length }}</span>
-            </h2>
-            <p>{{ activeUsageGroup.description }}</p>
-          </div>
-          <span class="usage-section-marker" :class="`usage-section-marker--${activeUsageGroup.key}`"></span>
-        </div>
-        <div class="usage-table-wrap">
-          <DataTable v-if="activeUsageGroup.entries.length > 0" class="usage-table" bare>
+          <DataTable v-if="activeUsageGroup.entries.length" class="usage-table" :class="{ 'log-table': activeUsageGroup.key === 'log' }" bare>
             <thead>
               <tr>
-                <th>Signal Name</th>
-                <th>Source</th>
-                <th>Last Queried</th>
+                <th>Signal name</th><th>Source</th><th>Last queried</th>
                 <th v-if="activeUsageGroup.key === 'log'">Query time</th>
                 <th v-if="activeUsageGroup.key === 'log'">Results returned</th>
                 <th class="num">Queries</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(row, i) in activeUsageGroup.entries" :key="i">
+              <tr v-for="row in activeUsageGroup.entries" :key="row.signal_name + ':' + row.source">
                 <td class="signal-name">{{ row.signal_name }}</td>
-                <td class="source-cell">{{ row.source }}</td>
-                <td class="date-cell">{{ formatDate(row.last_queried_at) }}</td>
-                <td v-if="activeUsageGroup.key === 'log'">
-                  <div v-if="row.query_samples" class="query-stat-range" aria-label="Low, average, and high query time">
-                    <span><small>LOW</small><strong>{{ formatQueryDuration(row.low_duration_ms) }}</strong></span>
-                    <span><small>AVG</small><strong>{{ formatQueryDuration(row.avg_duration_ms) }}</strong></span>
-                    <span><small>HIGH</small><strong>{{ formatQueryDuration(row.high_duration_ms) }}</strong></span>
+                <td data-label="Source">{{ row.source }}</td>
+                <td data-label="Last queried">{{ formatDate(row.last_queried_at) }}</td>
+                <td v-if="activeUsageGroup.key === 'log'" data-label="Query time">
+                  <div v-if="row.query_samples" class="query-stat-range">
+                    <strong>{{ formatQueryDuration(row.avg_duration_ms) }} avg</strong>
+                    <span>{{ formatQueryDuration(row.low_duration_ms) }} – {{ formatQueryDuration(row.high_duration_ms) }}</span>
                   </div>
-                  <span v-else class="query-stat-unavailable">—</span>
+                  <span v-else>—</span>
                 </td>
-                <td v-if="activeUsageGroup.key === 'log'">
-                  <div v-if="row.query_samples" class="query-stat-range" aria-label="Low, average, and high results returned">
-                    <span><small>LOW</small><strong>{{ formatQueryResults(row.low_result_rows) }}</strong></span>
-                    <span><small>AVG</small><strong>{{ formatQueryResults(row.avg_result_rows) }}</strong></span>
-                    <span><small>HIGH</small><strong>{{ formatQueryResults(row.high_result_rows) }}</strong></span>
+                <td v-if="activeUsageGroup.key === 'log'" data-label="Results returned">
+                  <div v-if="row.query_samples" class="query-stat-range">
+                    <strong>{{ formatQueryResults(row.avg_result_rows) }} avg</strong>
+                    <span>{{ formatQueryResults(row.low_result_rows) }} – {{ formatQueryResults(row.high_result_rows) }}</span>
                   </div>
-                  <span v-else class="query-stat-unavailable">—</span>
+                  <span v-else>—</span>
                 </td>
-                <td class="num">{{ row.query_count }}</td>
+                <td class="num" data-label="Queries">{{ row.query_count.toLocaleString() }}</td>
               </tr>
             </tbody>
           </DataTable>
-          <div v-else class="empty-state">
-            {{ activeUsageGroup.key === 'metric'
-              ? 'No PromQL metric queries were recorded in this window. Cardinality and unused metrics are still available below.'
-              : `No ${activeUsageGroup.label.toLowerCase()} usage in this window.` }}
-          </div>
-        </div>
-      </section>
+          <EmptyState v-else title="No matching query activity" description="No entries for this signal appeared in the returned results." compact />
+        </section>
 
-      <!-- Cardinality explorer -->
-      <section class="usage-section" v-if="activeUsageSection === 'metrics'">
-        <h2>Cardinality explorer <span class="badge-count">{{ totalSeries.toLocaleString() }} series</span></h2>
-        <p class="section-desc">Click a metric to see which labels drive its cardinality.</p>
-        <div v-if="cardinalityList.length > 0" class="usage-table-wrap">
-          <DataTable class="usage-table usage-table-scroll cardinality-table" bare>
-            <thead>
-              <tr>
-                <th>Metric Name</th>
-                <th class="num">Series</th>
-                <th class="num">Labels</th>
-                <th>Cardinality</th>
-              </tr>
-            </thead>
-            <tbody>
-              <template v-for="(row, i) in cardinalityList" :key="i">
-                <tr class="card-row" :class="{ expanded: expandedMetric === row.metric_name }" @click="toggleMetric(row.metric_name)">
-                  <td class="signal-name">
-                    <span class="expand-icon">{{ expandedMetric === row.metric_name ? '▾' : '▸' }}</span>
-                    {{ row.metric_name }}
-                  </td>
-                  <td class="num">{{ row.series_count.toLocaleString() }}</td>
-                  <td class="num">{{ row.label_count }}</td>
-                  <td class="bar-cell">
-                    <div class="cardinality-bar" :style="{ width: cardinalityPct(row.series_count) + '%' }" :class="cardinalityLevel(row.series_count)"></div>
-                  </td>
-                </tr>
-                <!-- Expanded label breakdown -->
-                <tr v-if="expandedMetric === row.metric_name" class="breakdown-row">
-                  <td colspan="4">
-                    <div v-if="loadingBreakdown" class="breakdown-loading">Loading label breakdown...</div>
-                    <div v-else-if="labelBreakdown && labelBreakdown.labels.length > 0" class="breakdown-panel">
-                      <div class="breakdown-header">
-                        <span class="breakdown-title">Label Cardinality for {{ row.metric_name }}</span>
-                        <span class="breakdown-total">{{ labelBreakdown.total_series.toLocaleString() }} total series</span>
-                      </div>
-
-                      <!-- Treemap visualization -->
-                      <div class="treemap">
-                        <div
-                          v-for="(label, j) in labelBreakdown.labels"
-                          :key="label.label_key"
-                          class="treemap-block"
-                          :style="{
-                            flexBasis: Math.max(treemapPct(label), 8) + '%',
-                            flexGrow: treemapPct(label),
-                            background: treemapColors[j % treemapColors.length],
-                          }"
-                        >
-                          <div class="treemap-label">{{ label.label_key }}</div>
-                          <div class="treemap-value">{{ label.unique_values }} values</div>
-                          <div class="treemap-pct">{{ treemapPct(label).toFixed(0) }}%</div>
-                        </div>
-                      </div>
-
-                      <!-- Label table -->
-                      <DataTable class="breakdown-table" bare>
-                        <thead>
-                          <tr>
-                            <th>Label</th>
-                            <th class="num">Unique Values</th>
-                            <th>Share</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          <tr v-for="(label, j) in labelBreakdown.labels" :key="label.label_key">
-                            <td class="label-key">
-                              <span class="label-dot" :style="{ background: treemapColors[j % treemapColors.length] }"></span>
-                              {{ label.label_key }}
-                            </td>
-                            <td class="num">{{ label.unique_values }}</td>
-                            <td>
-                              <div class="share-bar-wrap">
-                                <div class="share-bar" :style="{ width: treemapPct(label) + '%', background: treemapColors[j % treemapColors.length] }"></div>
-                                <span class="share-text">{{ treemapPct(label).toFixed(1) }}%</span>
-                              </div>
-                            </td>
-                          </tr>
-                        </tbody>
-                      </DataTable>
-                    </div>
-                    <div v-else class="breakdown-empty">No label data available.</div>
-                  </td>
-                </tr>
-              </template>
-            </tbody>
-          </DataTable>
-        </div>
-        <div v-else class="empty-state">No cardinality data is available in this window.</div>
-      </section>
-
-      <!-- Unused metrics -->
-      <section class="usage-section" v-if="activeUsageSection === 'metrics'">
-        <h2>Unused metrics <span class="badge-count">{{ unusedList.length }}</span></h2>
-        <p class="section-desc">These metrics are being collected but haven't been queried in the last {{ daysBack }} days.</p>
-        <div v-if="unusedList.length > 0" class="usage-table-wrap">
-          <DataTable class="usage-table usage-table-scroll" bare>
-            <thead>
-              <tr>
-                <th>Metric Name</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="(row, i) in unusedList" :key="i">
-                <td class="signal-name">{{ row.metric_name }}</td>
-              </tr>
-            </tbody>
-          </DataTable>
-        </div>
-        <div v-else class="empty-state">No unused metrics were found in this window.</div>
-      </section>
-    </section>
+        <template v-if="usage && activeUsageSection === 'metrics'">
+          <section ref="cardinalitySection" class="metric-section">
+            <div class="report-intro">
+              <h2>Cardinality explorer <span>· {{ totalSeries.toLocaleString() }} series</span></h2>
+              <p>Top 100 gauge and sum metrics by series in the last hour. Select a metric to compare its labels.</p>
+            </div>
+            <DataTable v-if="cardinalityList.length" class="cardinality-table" bare>
+              <thead><tr><th>Metric</th><th class="num">Labels</th><th class="num">Series</th></tr></thead>
+              <tbody>
+                <template v-for="row in cardinalityList" :key="row.metric_name">
+                  <tr class="card-row" :class="{ expanded: expandedMetric === row.metric_name }" @click="toggleMetric(row.metric_name)">
+                    <td>
+                      <button :aria-expanded="expandedMetric === row.metric_name">
+                        <span aria-hidden="true">{{ expandedMetric === row.metric_name ? '▾' : '▸' }}</span>
+                        {{ row.metric_name }}
+                      </button>
+                    </td>
+                    <td class="num">{{ row.label_count }}</td>
+                    <td><div class="report-meter">
+                      <span class="report-track" aria-hidden="true"><span :style="{ width: cardinalityPct(row.series_count) + '%' }"></span></span>
+                      <span class="report-number">{{ row.series_count.toLocaleString() }}</span>
+                    </div></td>
+                  </tr>
+                  <tr v-if="expandedMetric === row.metric_name" class="breakdown-row">
+                    <td colspan="3">
+                      <p v-if="loadingBreakdown" role="status">Loading labels…</p>
+                      <p v-else-if="breakdownFailed" role="alert">Couldn’t load the labels. Reopen this metric to retry.</p>
+                      <template v-else-if="labelBreakdown?.labels.length">
+                        <strong>{{ labelBreakdown.total_series.toLocaleString() }} series</strong>
+                        <p>Share of distinct values across the labels shown.</p>
+                        <DataTable bare>
+                          <thead><tr><th>Label</th><th class="num">Distinct values</th><th class="num">Share</th></tr></thead>
+                          <tbody>
+                            <tr v-for="label in labelBreakdown.labels" :key="label.label_key">
+                              <td>{{ label.label_key }}</td><td class="num">{{ label.unique_values.toLocaleString() }}</td>
+                              <td><div class="report-meter">
+                                <span class="report-track" aria-hidden="true"><span :style="{ width: labelShare(label) + '%' }"></span></span>
+                                <span class="report-number">{{ labelShare(label).toFixed(1) }}%</span>
+                              </div></td>
+                            </tr>
+                          </tbody>
+                        </DataTable>
+                      </template>
+                      <p v-else>No label data available.</p>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </DataTable>
+            <p v-else class="report-note">No cardinality data available.</p>
+          </section>
+          <section ref="unusedSection" class="metric-section">
+            <div class="report-intro">
+              <h2>Unused metrics <span>· {{ unusedList.length }}</span></h2>
+              <p>Up to 200 gauge and sum metrics collected in the last day with no recorded query in the last {{ daysBack }} days.</p>
+            </div>
+            <DataTable v-if="unusedList.length" bare>
+              <thead><tr><th>Metric</th></tr></thead>
+              <tbody><tr v-for="row in unusedList" :key="row.metric_name"><td class="signal-name">{{ row.metric_name }}</td></tr></tbody>
+            </DataTable>
+            <p v-else class="report-note">No unused metrics returned.</p>
+          </section>
+        </template>
+      </template>
+    </div>
   </div>
 </template>
 
+<style scoped src="../styles/views/TelemetryReport.css"></style>
 <style scoped src="../styles/views/UsageView.css"></style>

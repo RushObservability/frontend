@@ -1,0 +1,142 @@
+.report-page {
+  container: telemetry / inline-size;
+  --gutter: 18px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.report-header, .report-bar, .report-controls, .report-tabs, .report-filters, .report-filters label, .report-pagination {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.report-header { flex-wrap: wrap; gap: 4px 12px; margin-bottom: 18px; }
+h1, h2, h3, strong { font-weight: 650; color: var(--text-primary); }
+h1 { font-size: 20px; letter-spacing: -.025em; }
+h2 { font-size: 16px; line-height: 1.3; letter-spacing: -.015em; }
+h3 { font-size: 13px; margin: 18px 0 4px; }
+.report-summary { width: 100%; }
+.report-time::before, .report-signal::before { content: '·'; margin: 0 7px; }
+.report-controls, .report-range { margin-left: auto; }
+.report-button, select {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 30px;
+  min-width: 0;
+  padding: 0 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-md);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+.report-button:hover, select:hover { background: var(--bg-hover); }
+.report-button:disabled { opacity: .5; cursor: default; }
+.report-notice { margin-bottom: 12px; padding: 10px var(--gutter); background: var(--warning-dim); border-left: 3px solid var(--warning); }
+.report-notice span { margin-left: 6px; }
+.report-panel { border: 1px solid var(--border-default); border-radius: var(--r-lg); background: var(--bg-surface); }
+.report-bar { justify-content: space-between; padding: 0 var(--gutter); border-bottom: 1px solid var(--border-subtle); }
+.report-tabs { flex-wrap: wrap; gap: 0 22px; }
+.report-tabs button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 45px;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+  font-size: 13px;
+  font-weight: 600;
+}
+.report-tabs button:is([aria-selected="true"],[aria-current="page"]) { border-color: var(--accent); color: var(--accent-hover); }
+.report-count { font: 11px/18px var(--font-mono); border-radius: var(--r-md); padding: 0 6px; background: var(--bg-overlay); }
+.report-tabs button:is([aria-selected="true"],[aria-current="page"]) .report-count { background: var(--accent-soft); }
+.report-link, .report-back { color: var(--text-secondary); font-size: 12px; }
+.report-link:hover, .report-back:hover, .report-tabs button:hover, summary:hover { color: var(--accent-hover); }
+.report-intro { padding: 19px var(--gutter); }
+.report-intro p, details p { margin-top: 5px; }
+.report-note, .report-method { border-top: 1px solid var(--border-subtle); padding: 12px var(--gutter); font-size: 12px; }
+summary { cursor: pointer; color: var(--text-primary); font-weight: 550; }
+summary::marker { font-size: .8em; color: var(--text-muted); }
+details[open] summary { color: var(--accent-hover); }
+details p { line-height: 1.55; max-width: 95ch; }
+
+.report-panel :deep(.data-table) { min-width: 0; table-layout: fixed; font-size: 12px; }
+.report-panel :deep(.data-table th), .report-panel :deep(.data-table td) { padding-inline: var(--gutter); white-space: normal; }
+.report-panel :deep(.data-table th) { height: 33px; border-top: 1px solid var(--border-subtle); letter-spacing: .06em; }
+.report-panel :deep(.data-table td) { padding-block: 8px; overflow-wrap: anywhere; }
+.report-meter { display: flex; align-items: center; gap: 14px; }
+.report-number { text-align: right; font: 500 12px var(--font-mono); color: var(--text-primary); }
+.report-number span { color: var(--text-secondary); font-weight: 400; }
+.report-track { display: block; flex: 1; background: var(--bg-active); height: 5px; border-radius: 2px; overflow: hidden; }
+.report-track span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+
+.report-panel .report-flagged, .report-panel .report-share { text-align: right; }
+.report-filters { padding: 12px var(--gutter); flex-wrap: wrap; }
+.report-filters select { max-width: min(26cqw, 230px); text-overflow: ellipsis; }
+.report-filters label { margin-left: 7px; }
+.report-layout { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(345px, 1fr); border-top: 1px solid var(--border-subtle); }
+.report-list { border-right: 1px solid var(--border-default); }
+.report-panel .report-list th { border-top: none; }
+.report-flagged { width: 95px; }
+.report-share { width: 29%; }
+.report-row { cursor: pointer; }
+.report-row button { display: block; width: 100%; font-size: 12px; line-height: 1.55; text-align: left; }
+.report-row strong { display: block; font-size: 13px; font-weight: 600; }
+.report-service, .report-subject { display: inline-block; vertical-align: bottom; max-width: calc(100% - 64px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.report-subject { display: block; font: 11px/1.6 var(--font-mono); max-width: 100%; }
+.report-list .report-row.is-selected td { background: var(--accent-soft); }
+.report-list .report-row.is-selected td:first-child { box-shadow: inset 3px 0 var(--accent); }
+.report-row.is-selected strong { color: var(--accent-hover); }
+.report-row .report-number { min-width: 6ch; color: var(--text-primary); }
+.report-pagination { padding: 10px var(--gutter); justify-content: flex-end; gap: 12px; border-top: 1px solid var(--border-subtle); }
+.report-detail { position: sticky; top: 74px; align-self: start; min-width: 0; padding: 20px; overflow-wrap: anywhere; line-height: 1.6; font-size: 13px; scroll-margin-top: 112px; }
+.report-back { display: none; }
+.report-detail-service { font-size: 12px; color: var(--accent-hover); font-weight: 600; margin-bottom: 4px; }
+.report-detail-service span { font-weight: 400; color: var(--text-secondary); }
+.report-impact { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+.report-impact strong { font: 500 24px/1.4 var(--font-mono); letter-spacing: -.05em; white-space: nowrap; }
+.report-impact span { font-size: 12px; }
+.report-detail details { margin-top: 17px; padding: 12px 0; border-block: 1px solid var(--border-subtle); font-size: 12px; }
+.report-detail dl { margin-top: 10px; display: grid; grid-template-columns: auto auto; gap: 4px 12px; font-size: 12px; }
+.report-detail dd { text-align: right; color: var(--text-primary); font: 11px/1.7 var(--font-mono); }
+.report-open { margin-top: 16px; font-weight: 600; color: var(--accent-hover); font-size: 12px; }
+
+@container telemetry (max-width: 870px) {
+  .report-layout { display: block; }
+  .report-list { border-right: none; }
+  .report-detail { position: static; border-top: 1px solid var(--border-default); }
+  .report-back { display: block; color: var(--accent-hover); margin-bottom: 12px; }
+  .report-panel { --gutter: 12px; }
+}
+@container telemetry (max-width: 675px) {
+  .report-filters { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
+  .report-filters label { margin: 0; min-width: max-content; }
+  .report-filters select { max-width: 100%; }
+  .report-filters label select { flex: 1; }
+  .report-link { display: none; }
+  .report-panel .report-sources :deep(.data-table :is(th,td)) { padding: 6px; }
+  .report-panel .report-sources :deep(th:first-child) { width: 30%; }
+}
+@container telemetry (max-width: 515px) {
+  .report-header { gap: 7px; }
+  .report-panel .report-sources :deep(.data-table th) { overflow-wrap: anywhere; }
+  h1 { font-size: 18px; }
+  .report-tabs { gap: 0 14px; }
+  .report-tabs button { font-size: 12px; }
+  .report-time { display: block; }
+  .report-time::before { content: none; }
+  .report-panel .report-list :is(th,td) { padding-inline: 7px; }
+  .report-flagged { width: 68px; }
+  .report-share { width: 72px; }
+  .report-list .report-track { display: none; }
+  .report-list .report-meter { justify-content: flex-end; }
+  .report-detail { padding: 16px var(--gutter); }
+}
+
+.report-panel .num { text-align: right; font-variant-numeric: tabular-nums; }
+.report-panel .report-action { color: var(--accent-hover); font-weight: 600; }
+.report-panel .report-action:hover { text-decoration: underline; }

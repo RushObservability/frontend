@@ -62,6 +62,50 @@ test('no sampled data remains unknown rather than an efficiency claim', async ({
   await page.goto('/noise-waste')
   await expect(page.getByText('No telemetry assessed', { exact: true })).toBeVisible()
   await expect(page.getByRole('region', { name: 'Selected recommendation' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Review coverage' }).click()
+  await expect(page.getByRole('heading', { name: 'Source coverage' })).toBeVisible()
+})
+
+test('an empty recommendation list shows check coverage and expandable thresholds', async ({ page }) => {
+  await stub(page, () => {
+    const r = report()
+    r.findings = []
+    r.finding_count = 0
+    r.checks[0] = { rule_id: 'verbose_logs', status: 'no_candidates', evaluated_groups: 3, insufficient_groups: 13, findings: 0 }
+    return r
+  })
+  await page.goto('/noise-waste?minutes=1440')
+  await expect(page.getByRole('heading', { name: 'No recommendations in this sample' })).toBeVisible()
+  const check = page.getByRole('row', { name: /Verbose log volume/ })
+  await expect(check).toContainText('3 / 16')
+  await expect(check).toContainText('13 services')
+  await check.locator('summary').press('Enter')
+  await expect(check.getByText('At least 100 observations are needed for this review.')).toBeVisible()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(check.getByText('evaluated', { exact: true })).toBeVisible()
+  expect(await page.locator('.nw-checks .data-table-wrap').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+})
+
+test('share ranking uses each finding’s own denominator and filters can be cleared', async ({ page }) => {
+  await stub(page, () => {
+    const r = report()
+    r.findings[1]!.candidate_records = 60
+    r.findings[1]!.sampled_records = 100
+    return r
+  })
+  await page.goto('/noise-waste')
+  await expect(page.locator('.nw-impact')).toContainText('80 of 200 logs with known severity')
+  await page.getByLabel('Sort by').selectOption('share')
+  await expect(page.locator('.nw-impact')).toContainText('60 of 100 spans')
+  await expect(page).toHaveURL(/sort=share/)
+  await page.reload()
+  await expect(page.locator('.nw-finding').first()).toContainText('60%')
+  await page.getByLabel('Filter recommendations by service').selectOption('service:gateway')
+  await page.getByLabel('Filter recommendations by signal').selectOption('logs')
+  await expect(page.getByText('No recommendations match these filters')).toBeVisible()
+  await page.getByRole('button', { name: 'Clear filters' }).click()
+  await expect(page.locator('.nw-finding')).toHaveCount(2)
+  await expect(page.locator('.nw-detail-service')).toContainText('gateway')
 })
 
 test('window changes supersede older pending results and update the URL immediately', async ({ page }) => {
@@ -120,10 +164,12 @@ for (const width of [1440, 390]) {
     await stub(page, () => report('checkout-service-with-a-long-name-and-resource-suffix'))
     await page.goto('/noise-waste')
     await expect(page.getByRole('heading', { name: 'Suggested change', exact: true })).toBeVisible()
+    expect(await page.locator('.nw-list .data-table-wrap').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
     if (width === 390) {
       await page.getByRole('button', { name: /Successful health-check spans gateway/ }).click()
       await expect(page.getByRole('heading', { name: 'Successful health-check spans', exact: true })).toBeInViewport()
       await page.getByRole('button', { name: 'Back to recommendations', exact: true }).click()
+      await expect(page.getByRole('button', { name: /Successful health-check spans gateway/ })).toBeFocused()
       await expect(page.locator('.nw-finding').first()).toBeInViewport()
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
