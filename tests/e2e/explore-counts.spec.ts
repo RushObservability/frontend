@@ -55,6 +55,68 @@ async function stubExplore(page: Page, firstLog?: Partial<LogRecord>) {
   return state
 }
 
+test('Logs toolbar keeps the actions together and shows when the draft matches a saved query', async ({ page, context }, testInfo) => {
+  await stubExplore(page)
+  const saved: unknown[] = []
+  await page.route('**/api/v1/saved-queries', async route => {
+    if (route.request().method() === 'POST') {
+      const query = { ...route.request().postDataJSON(), id: 'q1', owner_id: 'count-test', owner_name: 'tester', created_at: '2026-12-29 02:00:00' }
+      saved.push(query)
+      await route.fulfill({ json: query })
+    } else {
+      await route.fulfill({ json: { saved_queries: saved, groups: [] } })
+    }
+  })
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.goto('/?mode=logs')
+  await expect(page.getByRole('listbox', { name: 'Log results' })).toContainText('Payment event 0')
+  const toolbar = page.locator('.explore-toolbar')
+  const actions = page.getByRole('group', { name: 'Query actions' })
+  const buttons = actions.getByRole('button')
+  await expect(buttons).toHaveCount(6)
+  await expect(actions.getByRole('button', { name: 'Add to notebook' })).toBeVisible()
+  await expect(actions.getByRole('button', { name: 'View keyboard shortcuts' })).toBeVisible()
+  await toolbar.screenshot({ path: testInfo.outputPath('toolbar.png') })
+  await actions.getByRole('button', { name: 'Export' }).click()
+  await expect(page.locator('.export-title')).toHaveText('Export logs')
+  await page.locator('.export-close').click()
+  const share = actions.getByRole('button', { name: 'Share' })
+  await share.click()
+  await expect(share).toHaveAttribute('title', 'Link copied')
+  const input = page.getByRole('textbox', { name: 'Search traces and logs' })
+  const star = actions.getByRole('button', { name: /^Save/ })
+  const query = 'service_name="api gateway" user_id="0019" timeout'
+  await input.fill(query)
+  await star.click()
+  const form = page.getByRole('dialog', { name: 'Save query', exact: true })
+  await form.getByPlaceholder('Checkout 5xx by region').fill('Gateway timeouts')
+  await form.getByRole('button', { name: 'Save query', exact: true }).click()
+  await expect(star).toHaveAccessibleName(/Saved as “Gateway timeouts”/)
+  await expect(star.locator('svg')).not.toHaveCSS('fill', 'none')
+  await input.fill('changed')
+  await expect(star.locator('svg')).toHaveCSS('fill', 'none')
+  await star.click()
+  await page.getByRole('button', { name: 'Run Gateway timeouts' }).click()
+  await expect(input).toHaveValue(query)
+  await expect(star).toHaveAccessibleName(/Saved as “Gateway timeouts”/)
+  await expect(page).toHaveURL(url => url.searchParams.get('q') === query)
+  await page.reload()
+  await expect(star).toHaveAccessibleName(/Saved as “Gateway timeouts”/)
+  await toolbar.screenshot({ path: testInfo.outputPath('toolbar-saved.png') })
+  await page.keyboard.press('Control+s')
+  await expect(form).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(form).toBeHidden()
+  await page.setViewportSize({ width: 390, height: 820 })
+  await toolbar.screenshot({ path: testInfo.outputPath('toolbar-mobile.png') })
+  await expect(actions).toBeInViewport({ ratio: 1 })
+  expect(await buttons.evaluateAll(nodes => new Set(nodes.map(el => el.getBoundingClientRect().top)).size)).toBe(1)
+  await actions.getByRole('button', { name: 'Query history' }).click()
+  await expect(page.locator('.qh-dropdown')).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.qh-dropdown')).toBeHidden()
+})
+
 test('log results render, scroll, and filter without recursive Vue updates', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))

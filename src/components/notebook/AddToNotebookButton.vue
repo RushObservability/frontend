@@ -5,15 +5,18 @@ import type { NotebookCellDraft } from '../../types'
 import AddToNotebookDialog from './AddToNotebookDialog.vue'
 
 /** `build` copies the view's current query when the button is clicked. */
-defineProps<{ build: () => NotebookCellDraft }>()
+defineProps<{ build: () => NotebookCellDraft; iconOnly?: boolean }>()
 
 const { canWrite } = useAuth()
 const draft = ref<NotebookCellDraft | null>(null)
 </script>
 
 <template>
-  <button v-if="canWrite" type="button" class="add-to-notebook" title="Add this view to an incident notebook" @click="draft = build()">
-    <span aria-hidden="true">▤</span> Add to notebook
+  <button v-if="canWrite" type="button" aria-label="Add to notebook" :class="iconOnly ? 'query-action' : 'add-to-notebook'" title="Add this view to an incident notebook" @click="draft = build()">
+    <svg v-if="iconOnly" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M5 19V5a2.5 2.5 0 0 1 2.5-2.5H19v14H7.5a2.5 2.5 0 0 0 0 5H19v-5M12 6.5v6m-3-3h6"/>
+    </svg>
+    <template v-else><span aria-hidden="true">▤</span> Add to notebook</template>
   </button>
   <AddToNotebookDialog :draft="draft" @close="draft = null" />
 </template>

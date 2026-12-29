@@ -4,6 +4,7 @@ import type { HistoryEntry } from '../composables/useQueryHistory'
 
 defineProps<{
   entries: HistoryEntry<T>[]
+  iconOnly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -43,10 +44,16 @@ function timeAgo(ts: number): string {
 </script>
 
 <template>
-  <div class="qh">
-    <button class="qh-trigger" @click="open = !open">
-      <span>&#128339;</span> History
-      <span v-if="entries.length" class="qh-count mono">{{ entries.length }}</span>
+  <div class="qh" :class="{ 'qh-icon': iconOnly }" @keydown.esc="open = false">
+    <button type="button" :class="iconOnly ? 'query-action' : 'qh-trigger'" :aria-expanded="open"
+      :aria-label="iconOnly ? 'Query history' : undefined" :title="'Query history (' + entries.length + ')'" @click="open = !open">
+      <svg v-if="iconOnly" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 11a9 9 0 1 1 2.6 7.4M3 5v6h6M12 7v5l3 2"/>
+      </svg>
+      <template v-else>
+        <span>&#128339;</span> History
+        <span v-if="entries.length" class="qh-count mono">{{ entries.length }}</span>
+      </template>
     </button>
 
     <div v-if="open" class="qh-dropdown">

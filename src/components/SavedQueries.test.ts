@@ -4,14 +4,13 @@ import source from './SavedQueries.vue?raw'
 import exploreSource from '../views/ExploreView.vue?raw'
 
 describe('saved queries', () => {
-  it('saves straight from the toolbar without opening the list first', () => {
-    expect(source).toContain('@click="openSave"')
+  it('keeps direct save available through a single toolbar control and shortcuts', () => {
+    expect(source.match(/class="query-action"/g)).toHaveLength(1)
     expect(source).toContain('function openSave() {\n  showForm(null, false)')
     expect(source).toContain('defineExpose({ openSave, openList })')
   })
 
   it('opens the saved list in a right-side drawer that can also save the current query', () => {
-    expect(source).toContain('@click="openList"')
     expect(source).toContain('<DetailDrawer :open="drawerOpen"')
     expect(source).toContain('@click="showForm(null, true)">Save current query</button>')
     expect(source).toContain('aria-label="Back to saved queries"')
