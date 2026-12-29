@@ -108,9 +108,9 @@ footer svg { color: var(--text-muted); }
   footer { align-items: start; }
 }
 
-@container (max-width: 345px) {
-  .filters { padding: 0 6px; font-size: 11px; }
-  .filters svg { display: none; }
+@container (max-width: 410px) {
+  .filters { padding: 0; }
+  .filters span { display: none; }
   .report-tools { gap: 4px; }
   .report-tools :deep(.tp-trigger) { gap: 4px; padding-inline: 6px; }
 }

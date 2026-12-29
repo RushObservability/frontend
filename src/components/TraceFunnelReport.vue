@@ -9,7 +9,7 @@ import EmptyState from './EmptyState.vue'
 import TimePicker from './TimePicker.vue'
 
 const props = defineProps<{ funnel: Funnel }>()
-defineEmits<{ delete: [] }>()
+defineEmits<{ edit: []; delete: [] }>()
 const { runFunnel } = useApi()
 const { canWrite } = useAuth()
 const minutes = useTimeRangePreference()
@@ -18,7 +18,7 @@ const showFilters = ref(false)
 const result = ref<FunnelResult | null>(null)
 const error = ref('')
 
-watch([() => props.funnel.id, minutes, refresh, canWrite], async ([id, range], _, onCleanup) => {
+watch([() => props.funnel, minutes, refresh, canWrite], async ([funnel, range], _, onCleanup) => {
   result.value = null
   error.value = ''
   if (!canWrite.value) return
@@ -26,7 +26,7 @@ watch([() => props.funnel.id, minutes, refresh, canWrite], async ([id, range], _
   onCleanup(() => controller.abort())
   const now = Date.now()
   try {
-    const data = await runFunnel(id, new Date(now - range * 60_000).toISOString(), new Date(now).toISOString(), controller.signal)
+    const data = await runFunnel(funnel.id, new Date(now - range * 60_000).toISOString(), new Date(now).toISOString(), controller.signal)
     if (!controller.signal.aborted) result.value = data
   } catch (e) {
     if (!controller.signal.aborted) error.value = (e as Error).message || 'Try a shorter time range.'
@@ -77,13 +77,17 @@ function filters(step: FunnelStep) {
       <h2 id="funnel-name">{{ funnel.name }}</h2>
       <slot />
       <div v-if="canWrite" class="report-tools">
-        <button class="filters" :aria-pressed="showFilters" @click="showFilters = !showFilters">
+        <button class="filters" :title="showFilters ? 'Hide filters' : 'Show filters'"
+          :aria-pressed="showFilters" @click="showFilters = !showFilters">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h5m4 0h9M3 18h9m4 0h5"/><circle cx="10" cy="6" r="2"/><circle cx="14" cy="18" r="2"/></svg>
-          {{ showFilters ? 'Hide filters' : 'Show filters' }}
+          <span>{{ showFilters ? 'Hide filters' : 'Show filters' }}</span>
         </button>
         <TimePicker v-model="minutes" />
         <button aria-label="Refresh funnel" title="Refresh funnel" :disabled="!result && !error" @click="refresh++">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg>
+        </button>
+        <button aria-label="Edit funnel" title="Edit funnel" @click="$emit('edit')">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M4 20l5-1L21 7a2.8 2.8 0 0 0-4-4L5 15z"/></svg>
         </button>
         <button class="delete" aria-label="Delete funnel" title="Delete funnel" @click="$emit('delete')">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>

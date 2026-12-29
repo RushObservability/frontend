@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
+import TraceFunnelEditor from '../components/TraceFunnelEditor.vue'
 import { useApi } from '../composables/useApi'
 import { useAuth } from '../composables/useAuth'
-import type { Funnel, FunnelStep, FunnelResult } from '../types'
+import type { Funnel, FunnelResult } from '../types'
 import { useTimeRangePreference } from '../composables/useTimeRangePreference'
 
 const api = useApi()
@@ -27,23 +28,16 @@ const rangeOptions = [
   { label: '7d', value: 10080 },
 ]
 
-// New funnel form
-const showForm = ref(false)
-const formName = ref('')
-const formSteps = ref<FunnelStep[]>([
-  { label: 'Step 1', service_name: '', http_path_prefix: '', min_status_code: undefined, max_status_code: undefined },
-  { label: 'Step 2', service_name: '', http_path_prefix: '', min_status_code: undefined, max_status_code: undefined },
-])
-const formError = ref<string | null>(null)
+const editor = ref<InstanceType<typeof TraceFunnelEditor> | null>(null)
 const deleteConfirm = ref<string | null>(null)
 
 onMounted(loadFunnels)
 
-async function loadFunnels() {
+async function loadFunnels(id?: string) {
   try {
     const res = await api.listFunnels()
     funnels.value = res.funnels
-    if (funnels.value.length > 0) selectFunnel(funnels.value[0]!)
+    if (funnels.value.length > 0) selectFunnel(funnels.value.find(f => f.id === id) ?? funnels.value[0]!)
   } catch { /* error in api.error */ }
 }
 
@@ -55,55 +49,26 @@ function selectFunnel(f: Funnel) {
 }
 
 async function runFunnel() {
-  if (!selectedFunnel.value) return
+  const selected = selectedFunnel.value
+  if (!selected || !canWrite.value) return
   running.value = true
   resultError.value = null
   result.value = null
   try {
     const to = new Date().toISOString()
     const from = new Date(Date.now() - rangeMinutes.value * 60_000).toISOString()
-    result.value = await api.runFunnel(selectedFunnel.value.id, from, to)
+    const data = await api.runFunnel(selected.id, from, to)
+    if (selected === selectedFunnel.value) result.value = data
   } catch (e: any) {
-    resultError.value = e.message || 'Failed to run funnel'
+    if (selected === selectedFunnel.value) resultError.value = e.message || 'Failed to run funnel'
   } finally {
-    running.value = false
+    if (selected === selectedFunnel.value) running.value = false
   }
 }
 
-function addStep() {
-  formSteps.value.push({ label: `Step ${formSteps.value.length + 1}`, service_name: '', http_path_prefix: '', min_status_code: undefined, max_status_code: undefined })
-}
-
-function removeStep(i: number) {
-  if (formSteps.value.length <= 2) return
-  formSteps.value.splice(i, 1)
-}
-
-async function createFunnel() {
-  formError.value = null
-  if (!formName.value.trim()) {
-    formError.value = 'Name is required'
-    return
-  }
-  const steps = formSteps.value.map(s => ({
-    label: s.label || `Step`,
-    ...(s.service_name ? { service_name: s.service_name } : {}),
-    ...(s.http_path_prefix ? { http_path_prefix: s.http_path_prefix } : {}),
-    ...(s.min_status_code ? { min_status_code: Number(s.min_status_code) } : {}),
-    ...(s.max_status_code ? { max_status_code: Number(s.max_status_code) } : {}),
-  })) as FunnelStep[]
-  try {
-    await api.createFunnel({ name: formName.value, steps })
-    showForm.value = false
-    formName.value = ''
-    formSteps.value = [
-      { label: 'Step 1', service_name: '', http_path_prefix: '' },
-      { label: 'Step 2', service_name: '', http_path_prefix: '' },
-    ]
-    await loadFunnels()
-  } catch (e: any) {
-    formError.value = e.message || 'Failed to create funnel'
-  }
+function applyEdit(saved: Funnel) {
+  funnels.value = funnels.value.map(f => f.id === saved.id ? saved : f)
+  selectFunnel(saved)
 }
 
 async function deleteFunnel(id: string) {
@@ -128,58 +93,13 @@ async function deleteFunnel(id: string) {
       <div class="funnels-sidebar">
         <div class="sidebar-header">
           <h2 class="sidebar-title">Trace Funnels</h2>
-          <button v-if="canWrite" class="btn-create-sm" @click="showForm = !showForm">+ New</button>
+          <button v-if="canWrite" class="btn-create-sm" @click="editor?.open()">+ New</button>
         </div>
 
-        <!-- Create form -->
-        <div v-if="showForm && canWrite" class="funnel-form card">
-          <div class="form-field">
-            <label class="field-label">Funnel Name</label>
-            <input class="field-input" v-model="formName" placeholder="e.g. Checkout flow" />
-          </div>
-
-          <div class="steps-list">
-            <div v-for="(step, i) in formSteps" :key="i" class="step-card">
-              <div class="step-header">
-                <span class="step-num">Step {{ i + 1 }}</span>
-                <button v-if="formSteps.length > 2" class="step-remove" @click="removeStep(i)">&times;</button>
-              </div>
-              <div class="form-field">
-                <label class="field-label">Label</label>
-                <input class="field-input" v-model="step.label" placeholder="e.g. Product page view" />
-              </div>
-              <div class="form-field">
-                <label class="field-label">Service (optional)</label>
-                <input class="field-input" v-model="step.service_name" placeholder="e.g. checkout-service" />
-              </div>
-              <div class="form-field">
-                <label class="field-label">Path prefix (optional)</label>
-                <input class="field-input" v-model="step.http_path_prefix" placeholder="e.g. /api/cart" />
-              </div>
-              <div class="form-row-2">
-                <div class="form-field">
-                  <label class="field-label">Min status</label>
-                  <input class="field-input" type="number" v-model.number="step.min_status_code" placeholder="200" />
-                </div>
-                <div class="form-field">
-                  <label class="field-label">Max status</label>
-                  <input class="field-input" type="number" v-model.number="step.max_status_code" placeholder="299" />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <button class="btn-add-step" @click="addStep" :disabled="formSteps.length >= 10">+ Add Step</button>
-
-          <div v-if="formError" class="form-error">{{ formError }}</div>
-          <div class="form-actions">
-            <button class="btn-sm" @click="showForm = false">Cancel</button>
-            <button class="btn-sm btn-primary" @click="createFunnel">Create</button>
-          </div>
-        </div>
+        <TraceFunnelEditor v-if="canWrite" ref="editor" @created="loadFunnels" @updated="applyEdit" />
 
         <!-- Funnel list -->
-        <div v-if="funnels.length === 0 && !showForm" class="empty-state card" style="padding:var(--sp-4)">
+        <div v-if="funnels.length === 0" class="empty-state card" style="padding:var(--sp-4)">
           <div class="empty-state-icon">&#9654;</div>
           <div>No funnels yet</div>
           <div class="text-secondary" style="font-size:11px">Create a funnel to analyze trace drop-off rates</div>
@@ -221,7 +141,8 @@ async function deleteFunnel(id: string) {
         <template v-else>
           <div class="run-header">
             <h3 class="run-title">{{ selectedFunnel.name }}</h3>
-            <div class="run-controls">
+            <div v-if="canWrite" class="run-controls">
+              <button class="action-btn" @click="editor?.open(selectedFunnel)">Edit funnel</button>
               <div class="range-picker">
                 <button
                   v-for="opt in rangeOptions"
@@ -250,7 +171,7 @@ async function deleteFunnel(id: string) {
                     <div class="step-pill-meta text-muted mono">
                       <span v-if="step.service_name">{{ step.service_name }}</span>
                       <span v-if="step.http_path_prefix"> {{ step.http_path_prefix }}</span>
-                      <span v-if="step.min_status_code"> {{ step.min_status_code }}-{{ step.max_status_code ?? '∞' }}</span>
+                      <span v-if="step.min_status_code != null || step.max_status_code != null"> {{ step.min_status_code ?? 0 }}–{{ step.max_status_code ?? '∞' }}</span>
                     </div>
                   </div>
                 </div>
@@ -327,47 +248,6 @@ async function deleteFunnel(id: string) {
 .funnel-item-name { font-size: 13px; font-weight: 500; }
 .funnel-item-meta { font-size: 11px; }
 
-/* ── Form ── */
-.funnel-form { padding: var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-3); }
-.field-label { font-size: 11px; font-weight: 500; color: var(--text-secondary); margin-bottom: 3px; display: block; }
-.field-input {
-  width: 100%;
-  padding: 5px 8px;
-  background: var(--bg-raised);
-  border: 1px solid var(--border-default);
-  border-radius: var(--r-sm);
-  color: var(--text-primary);
-  font-size: 12px;
-  box-sizing: border-box;
-}
-.field-input:focus { outline: none; border-color: var(--accent); }
-.form-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-2); }
-.step-card {
-  padding: var(--sp-2);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-sm);
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-1);
-}
-.step-header { display: flex; align-items: center; justify-content: space-between; }
-.step-num { font-size: 11px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; }
-.step-remove { background: none; border: none; color: var(--error); cursor: pointer; font-size: 14px; padding: 0 2px; }
-.steps-list { display: flex; flex-direction: column; gap: var(--sp-2); }
-.btn-add-step {
-  width: 100%;
-  padding: 5px;
-  font-size: 11px;
-  background: var(--bg-raised);
-  border: 1px dashed var(--border-default);
-  border-radius: var(--r-sm);
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-.btn-add-step:hover { background: var(--bg-hover); }
-.form-error { font-size: 11px; color: var(--error); }
-.form-actions { display: flex; gap: var(--sp-2); justify-content: flex-end; }
-
 /* ── Actions ── */
 .action-btn {
   padding: 3px 7px;
@@ -387,9 +267,9 @@ async function deleteFunnel(id: string) {
 
 /* ── Main panel ── */
 .funnels-main { display: flex; flex-direction: column; gap: var(--sp-4); }
-.run-header { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); }
+.run-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-3); }
 .run-title { font-size: 16px; font-weight: 600; margin: 0; }
-.run-controls { display: flex; align-items: center; gap: var(--sp-2); }
+.run-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 .range-picker { display: flex; gap: 2px; }
 .range-btn {
   padding: 4px 10px;
@@ -473,8 +353,4 @@ async function deleteFunnel(id: string) {
   cursor: pointer;
 }
 .btn-create-sm:hover { background: var(--bg-hover); color: var(--text-primary); }
-.btn-sm { padding: 4px 10px; font-size: 11px; font-weight: 500; border-radius: var(--r-sm); border: 1px solid var(--border-default); background: var(--bg-surface); color: var(--text-secondary); cursor: pointer; }
-.btn-sm:hover { background: var(--bg-hover); color: var(--text-primary); }
-.btn-primary { background: var(--accent-dim, rgba(99,102,241,0.1)) !important; color: var(--accent) !important; border-color: var(--accent) !important; }
-.btn-primary:hover { background: var(--accent) !important; color: #fff !important; }
 </style>
