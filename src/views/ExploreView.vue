@@ -19,6 +19,9 @@ import { canShareQuery, publicQueryParams } from '../lib/queryUrl'
 import ContextMenu from '../components/ContextMenu.vue'
 import PanelCard from '../components/PanelCard.vue'
 import VirtualTable from '../components/VirtualTable.vue'
+import LogInspector from '../components/LogInspector.vue'
+import { isJsonStr, prettyJson, jsonTokens, type LogEntry } from '../lib/logMessage'
+import { useModalFocus } from '../composables/useModalFocus'
 import LogColumnsEditor from '../components/LogColumnsEditor.vue'
 import { searchTokens, searchTokenAt, completionPrefix, filterValue, logSearchFields, localLogSuggestions } from '../lib/logAutocomplete'
 import { DEFAULT_LOG_COLUMNS, logColumnValue, logViewFilters, logViewKey, logViewScope, validateLogColumns, type LogView, type LogViewColumn } from '../lib/logViews'
@@ -378,7 +381,8 @@ async function fetchOtelLogs() {
 
 async function livePoll({ signal }: PollingRunContext) {
   if (viewMode.value === 'logs' && (logViewsLoading.value || logViewUnavailable.value)) return
-  if (livePolling || !liveMode.value) return
+  // Keep the inspected row and its neighbours stable until the drawer closes.
+  if (livePolling || !liveMode.value || inspectedLog.value) return
   livePolling = true
   try {
     const activeFilters = getActiveFilters()
@@ -408,7 +412,7 @@ async function livePoll({ signal }: PollingRunContext) {
       include_rows: true,
       include_summary: true,
     }, signal)
-    if (signal.aborted) return
+    if (signal.aborted || modalSource.value === 'log') return
     apiAvailability.noteQuerySuccess()
 
     if (!isLogs) {
@@ -461,25 +465,6 @@ function resumeLiveFollow() {
   liveFollowing.value = true
   const table = viewMode.value === 'logs' ? logVirtualTable.value : spanVirtualTable.value
   void nextTick(() => table?.resumeFollow())
-}
-
-interface LogEntry {
-  key: string
-  timestamp: number
-  service_name: string
-  trace_id: string
-  span_id: string
-  level: string
-  message: string
-  event_name: string
-  event_attrs: Record<string, unknown>
-  resource_attrs: Record<string, string>
-  span_http_method: string
-  span_http_path: string
-  _sourceRowIndex: number
-  _sourceLogIndex: number
-  _detailLoaded: boolean
-  _source: 'span' | 'otel'
 }
 
 // These rows are replaced on live refreshes, but pagination and detail loads
@@ -808,7 +793,7 @@ function relativeLogTime(ns: number): string {
   try {
     const seconds = (Date.now() - ns / 1_000_000) / 1000
     if (!isFinite(seconds)) return ''
-    if (seconds < 0) return 'just now'
+    if (seconds < 1) return 'just now'
     if (seconds < 60) return `${Math.floor(seconds)}s ago`
     if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`
     if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`
@@ -2432,7 +2417,13 @@ const contextStreamSourceLog = ref<LogEntry | null>(null)
 const contextStreamFilters = ref<{ field: string; label: string; value: string }[]>([])
 const contextStreamSelectedAttrs = ref<Set<string>>(new Set())
 const contextStreamExpandedIdx = ref<number | null>(null)
-const contextStreamRadiusLabel = ref('±5 min')
+const contextRowCount = 250
+const contextStreamRadiusLabel = `${contextRowCount} before · ${contextRowCount} after`
+
+const detailPanel = ref<HTMLElement | null>(null)
+const contextPanel = ref<HTMLElement | null>(null)
+const { handleModalKeydown: handleDetailKey } = useModalFocus(() => modalOpen.value, detailPanel, closeDetailPanel)
+const { handleModalKeydown: handleContextKey } = useModalFocus(() => contextStreamOpen.value, contextPanel, closeContextStream)
 
 function toggleRow(index: number) {
   // Spans go straight to full detail modal
@@ -2460,8 +2451,13 @@ function openDetailModal(index: number) {
 async function openLogDetailModal(logIdx: number) {
   let entry = logEntries.value[logIdx]
   if (!entry) return
+  const opening = ++detailGeneration
   await hydrateOtelLog(entry)
-  entry = logEntries.value[logIdx] || entry
+  if (opening !== detailGeneration || logEntries.value[logIdx]?.key !== entry.key) return
+  entry = logEntries.value[logIdx]!
+  if (modalOpen.value) detailPanel.value?.focus()
+  copiedKey.value = null
+  selectedRowIndex.value = logIdx
   modalOpen.value = true
   modalSource.value = 'log'
   modalLogIndex.value = logIdx
@@ -2473,10 +2469,8 @@ async function openLogDetailModal(logIdx: number) {
   expandedLogRow.value = logIdx
   // Seed the context-stream scope with the log's service so "Show surrounding
   // logs" is usable on open; the picker in the Context tab refines it.
-  if (contextStreamSelectedAttrs.value.size === 0) {
-    const first = getContextStreamAttrs(entry)[0]
-    if (first) contextStreamSelectedAttrs.value = new Set([first.id])
-  }
+  const first = getContextStreamAttrs(entry)[0]
+  contextStreamSelectedAttrs.value = new Set(first ? [first.id] : [])
   // Load trace/APM only if linked to a span
   if (entry._sourceRowIndex >= 0) {
     const row = results.value[entry._sourceRowIndex]
@@ -2503,6 +2497,24 @@ const modalLogEntry = computed(() => {
   if (modalLogIndex.value === null) return null
   return logEntries.value[modalLogIndex.value] || null
 })
+
+const inspectedLog = computed(() => modalSource.value === 'log' && !expandedRowData.value ? modalLogEntry.value : null)
+
+function onDetailKeydown(event: KeyboardEvent) {
+  handleDetailKey(event)
+  if (!inspectedLog.value || modalLogIndex.value === null || event.target instanceof HTMLInputElement
+    || event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return
+  if (event.key === 'j' || event.key === 'k') {
+    event.preventDefault()
+    void openLogDetailModal(modalLogIndex.value + (event.key === 'j' ? 1 : -1))
+  }
+}
+
+function filterFromLog(field: string, value: string) {
+  closeDetailPanel()
+  // A value containing spaces or operators must remain a single literal.
+  addFilter(field, showQueryBuilder.value ? value : JSON.stringify(value))
+}
 
 // @ts-ignore reserved for template use
 const modalK8sMeta = computed(() => {
@@ -2551,47 +2563,6 @@ function investigateLogEntry(entry: LogEntry) {
   })
 }
 
-function isJsonStr(s: string): boolean {
-  const t = s.trim()
-  return (t.startsWith('{') && t.endsWith('}')) || (t.startsWith('[') && t.endsWith(']'))
-}
-
-function prettyJson(s: string): string {
-  try { return JSON.stringify(JSON.parse(s), null, 2) } catch { return s }
-}
-
-/**
- * Split pretty-printed JSON into coloured tokens for the log detail body.
- *
- * Returns tokens rather than markup on purpose: log bodies are attacker-controlled,
- * so this is rendered through `v-for` + text interpolation, never a raw HTML sink.
- */
-type JsonToken = { t: string; c: string }
-function jsonTokens(source: string): JsonToken[] {
-  const out: JsonToken[] = []
-  // key | string | number | literal | punctuation — anything else falls through as plain.
-  const re = /("(?:\\.|[^"\\])*")(\s*:)?|(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)|\b(true|false|null)\b|([{}[\],])/g
-  let last = 0
-  let m: RegExpExecArray | null
-  while ((m = re.exec(source)) !== null) {
-    if (m.index > last) out.push({ t: source.slice(last, m.index), c: 'jt-plain' })
-    if (m[1] !== undefined) {
-      // A string followed by a colon is a key, otherwise a value.
-      out.push({ t: m[1], c: m[2] ? 'jt-key' : 'jt-str' })
-      if (m[2]) out.push({ t: m[2], c: 'jt-punc' })
-    } else if (m[3] !== undefined) out.push({ t: m[3], c: 'jt-num' })
-    else if (m[4] !== undefined) out.push({ t: m[4], c: m[4] === 'null' ? 'jt-null' : 'jt-bool' })
-    else if (m[5] !== undefined) out.push({ t: m[5], c: 'jt-punc' })
-    last = re.lastIndex
-  }
-  if (last < source.length) out.push({ t: source.slice(last), c: 'jt-plain' })
-  return out
-}
-
-// Message body view state: structured JSON vs the exact bytes that arrived.
-const logBodyRaw = ref(false)
-const logBodyWrap = ref(true)
-
 // Transient "copied" feedback: a global toast (for any copy action) plus an
 // optional per-button key so the clicked button can show its own ✓ Copied state.
 const copyToast = ref(false)
@@ -2613,7 +2584,6 @@ function copyText(text: string, key?: string) {
   try {
     const p = navigator.clipboard?.writeText(text)
     if (p && typeof p.then === 'function') p.then(ok).catch(() => { /* clipboard blocked */ })
-    else ok()
   } catch { /* clipboard unavailable */ }
 }
 
@@ -2989,11 +2959,10 @@ async function openContextStream(entry: LogEntry) {
         span_id: entry.span_id,
         body: entry.message,
       },
-      before: 250,
-      after: 250,
+      before: contextRowCount,
+      after: contextRowCount,
     })
     rows = response.rows
-    contextStreamRadiusLabel.value = '250 before · 250 after'
   } catch {
     rows = []
   }
@@ -3008,7 +2977,7 @@ function closeContextStream() {
   contextStreamLogs.value = []
   contextStreamSourceLog.value = null
   contextStreamFilters.value = []
-  contextStreamSelectedAttrs.value = new Set()
+  if (!modalOpen.value) contextStreamSelectedAttrs.value = new Set()
   contextStreamExpandedIdx.value = null
 }
 
@@ -4271,24 +4240,39 @@ watch(() => route.query.log_view, (id) => {
     <Transition name="slide-down">
       <div v-if="modalOpen" class="detail-overlay" @click.self="closeDetailPanel()">
       <div
+        ref="detailPanel"
         class="detail-panel"
-        :class="modalSource === 'log' && modalLogEntry ? `dp-tone-${logSeverityTone(modalLogEntry.level)}` : 'dp-tone-info'"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="inspectedLog ? 'Log details' : 'Span details'"
+        tabindex="-1"
+        @keydown.stop="onDetailKeydown"
+        :class="[{ 'log-panel': inspectedLog }, modalSource === 'log' && modalLogEntry ? `dp-tone-${logSeverityTone(modalLogEntry.level)}` : 'dp-tone-info']"
         @click.stop
       >
         <div class="detail-panel-inner">
-          <!-- Header: Log-only vs Span -->
-          <div class="dp-header">
-            <!-- The message is the panel's hero below; repeating a truncated copy
-                 here only competed with it, so the header carries identity only. -->
-            <div class="dp-header-left" v-if="modalSource === 'log' && !expandedRowData && modalLogEntry">
-              <span class="log-level-badge" :class="logLevelClass(modalLogEntry.level)">{{ modalLogEntry.level || 'log' }}</span>
-              <span class="dp-svc">{{ modalLogEntry.service_name }}</span>
-              <span class="dp-log-when mono" :title="timestampTooltip(modalLogEntry.timestamp)">
-                {{ formatLogTimestamp(modalLogEntry.timestamp) }}
-                <em>{{ relativeLogTime(modalLogEntry.timestamp) }}</em>
-              </span>
-            </div>
-            <div class="dp-header-left" v-else-if="expandedRowData || activeSpanNode">
+          <LogInspector
+            v-if="inspectedLog"
+            :key="inspectedLog.key"
+            :entry="inspectedLog"
+            :index="modalLogIndex!"
+            :total="logEntries.length"
+            :live="liveMode"
+            :timestamp="formatLogTimestamp(inspectedLog.timestamp)"
+            :time-tooltip="timestampTooltip(inspectedLog.timestamp)"
+            :relative-time="relativeLogTime(inspectedLog.timestamp)"
+            :context-open="expandedTab === 'context'"
+            :copied-key="copiedKey"
+            :load-failed="logDetailErrors.has(inspectedLog._sourceLogIndex)"
+            @navigate="openLogDetailModal"
+            @context="expandedTab = $event ? 'context' : null"
+            @close="closeDetailPanel"
+            @copy="copyText"
+            @filter="filterFromLog"
+            @retry="hydrateOtelLog(inspectedLog)"
+          />
+          <div v-else class="dp-header">
+            <div class="dp-header-left" v-if="expandedRowData || activeSpanNode">
               <span class="dp-svc">{{ activeSpanNode?.service_name || expandedRowData?.service_name }}</span>
               <span class="method-badge" :class="activeSpanNode?.http_method || expandedRowData?.http_method">{{ activeSpanNode?.http_method || expandedRowData?.http_method }}</span>
               <span class="dp-path mono">{{ activeSpanNode?.http_path || expandedRowData?.http_path }}</span>
@@ -4304,126 +4288,19 @@ watch(() => route.query.log_view, (id) => {
           </div>
 
           <!-- Tab bar + full-width content area -->
-          <div class="dp-tabs">
+          <div v-if="!inspectedLog" class="dp-tabs">
             <button class="dp-tab" :class="{ active: expandedTab === null }" @click.stop="expandedTab = null">Details</button>
             <button v-if="expandedRowData || activeSpanNode" class="dp-tab" :class="{ active: expandedTab === 'metrics' }" @click.stop="selectDetailTab('metrics')">Metrics</button>
             <button class="dp-tab" :class="{ active: expandedTab === 'attributes' }" @click.stop="selectDetailTab('attributes')">Attributes</button>
             <button class="dp-tab" :class="{ active: expandedTab === 'context' }" @click.stop="expandedTab = 'context'">Context</button>
           </div>
 
-          <div class="dp-body">
+          <div v-if="!inspectedLog || expandedTab === 'context'" class="dp-body">
             <!-- ═══ DEFAULT VIEW: Details (metadata, logs, APM) ═══ -->
             <template v-if="expandedTab === null">
 
-              <!-- Log-only detail view (no linked span) -->
-              <template v-if="modalSource === 'log' && !expandedRowData && modalLogEntry">
-                <!-- Message first: it is what the reader opened the panel for. -->
-                <div class="dp-log-body" :class="`dp-log-tone-${logSeverityTone(modalLogEntry.level)}`">
-                  <div class="dp-log-body-header">
-                    <span class="dp-log-section-label">Message</span>
-                    <div class="dp-log-body-tools">
-                      <div v-if="isJsonStr(modalLogEntry.message)" class="dp-log-seg" role="group" aria-label="Message format">
-                        <button :class="{ on: !logBodyRaw }" @click.stop="logBodyRaw = false">Parsed</button>
-                        <button :class="{ on: logBodyRaw }" @click.stop="logBodyRaw = true">Raw</button>
-                      </div>
-                      <button
-                        class="dp-log-copy-btn"
-                        :class="{ on: logBodyWrap }"
-                        :aria-pressed="logBodyWrap"
-                        title="Toggle soft wrap"
-                        @click.stop="logBodyWrap = !logBodyWrap"
-                      >Wrap</button>
-                      <button class="dp-log-copy-btn" @click.stop="copyText(modalLogEntry.message, 'msg')" title="Copy the original message">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                        <span>{{ copiedKey === 'msg' ? 'Copied' : 'Copy' }}</span>
-                      </button>
-                    </div>
-                  </div>
-                  <!-- Tokenised into spans, not a raw HTML sink: log bodies are untrusted input. -->
-                  <pre
-                    v-if="isJsonStr(modalLogEntry.message) && !logBodyRaw"
-                    class="dp-log-message dp-log-json mono"
-                    :class="{ nowrap: !logBodyWrap }"
-                  ><span
-                    v-for="(tok, ti) in jsonTokens(prettyJson(modalLogEntry.message))"
-                    :key="ti"
-                    :class="tok.c"
-                  >{{ tok.t }}</span></pre>
-                  <pre
-                    v-else
-                    class="dp-log-message mono"
-                    :class="{ nowrap: !logBodyWrap }"
-                  >{{ modalLogEntry.message }}</pre>
-                </div>
-
-                <!-- Identity: fixed fields, visually distinct from arbitrary attributes -->
-                <div class="dp-log-fields">
-                  <div class="dp-log-section-label">Record</div>
-                  <dl class="dp-log-ident">
-                    <div class="dp-log-ident-row">
-                      <dt>service</dt>
-                      <dd class="mono">{{ modalLogEntry.service_name }}</dd>
-                    </div>
-                    <div class="dp-log-ident-row">
-                      <dt>level</dt>
-                      <dd><span class="log-level-badge" :class="logLevelClass(modalLogEntry.level)">{{ modalLogEntry.level || 'log' }}</span></dd>
-                    </div>
-                    <div class="dp-log-ident-row">
-                      <dt>timestamp</dt>
-                      <dd class="mono" :title="timestampTooltip(modalLogEntry.timestamp)">{{ formatLogTimestamp(modalLogEntry.timestamp) }}</dd>
-                    </div>
-                    <div v-if="modalLogEntry.trace_id" class="dp-log-ident-row">
-                      <dt>trace_id</dt>
-                      <dd><router-link :to="`/trace/${modalLogEntry.trace_id}`" class="mono dp-log-link" @click.stop>{{ modalLogEntry.trace_id }}</router-link></dd>
-                    </div>
-                    <div v-if="modalLogEntry.span_id" class="dp-log-ident-row">
-                      <dt>span_id</dt>
-                      <dd class="mono">{{ modalLogEntry.span_id }}</dd>
-                    </div>
-                    <div v-if="modalLogEntry.event_name" class="dp-log-ident-row">
-                      <dt>event</dt>
-                      <dd class="mono">{{ modalLogEntry.event_name }}</dd>
-                    </div>
-                    <div class="dp-log-ident-row">
-                      <dt>source</dt>
-                      <dd class="mono">{{ modalLogEntry._source === 'otel' ? 'collected log' : 'span event' }}</dd>
-                    </div>
-                  </dl>
-                </div>
-
-                <!-- Resource attributes -->
-                <div v-if="Object.keys(modalLogEntry.resource_attrs).length" class="dp-log-attr-section">
-                  <div class="dp-log-section-label">Resource attributes <span class="dp-log-count">{{ Object.keys(modalLogEntry.resource_attrs).length }}</span></div>
-                  <div class="dp-log-attr-table">
-                    <div v-for="(val, key) in modalLogEntry.resource_attrs" :key="String(key)" class="dp-log-attr-row">
-                      <span class="dp-log-field-k">{{ key }}</span>
-                      <span class="dp-log-field-v mono">{{ val }}</span>
-                      <span class="dp-log-row-actions">
-                        <button class="dp-log-row-btn" :title="`Filter where ${String(key)} is ${String(val)}`" @click.stop="addFilter(`resource.${String(key)}`, String(val))">Filter</button>
-                        <button class="dp-log-row-btn" :title="`Copy ${String(key)} value`" @click.stop="copyText(String(val), `r:${String(key)}`)">{{ copiedKey === `r:${String(key)}` ? 'Copied' : 'Copy' }}</button>
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- Log attributes -->
-                <div v-if="Object.keys(modalLogEntry.event_attrs).length" class="dp-log-attr-section">
-                  <div class="dp-log-section-label">Log attributes <span class="dp-log-count">{{ Object.keys(modalLogEntry.event_attrs).length }}</span></div>
-                  <div class="dp-log-attr-table">
-                    <div v-for="(val, key) in modalLogEntry.event_attrs" :key="String(key)" class="dp-log-attr-row">
-                      <span class="dp-log-field-k">{{ key }}</span>
-                      <span class="dp-log-field-v mono">{{ val }}</span>
-                      <span class="dp-log-row-actions">
-                        <button class="dp-log-row-btn" :title="`Filter where ${String(key)} is ${String(val)}`" @click.stop="addFilter(`log.${String(key)}`, String(val))">Filter</button>
-                        <button class="dp-log-row-btn" :title="`Copy ${String(key)} value`" @click.stop="copyText(String(val), `l:${String(key)}`)">{{ copiedKey === `l:${String(key)}` ? 'Copied' : 'Copy' }}</button>
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </template>
-
               <!-- Span detail view (original behavior) -->
-              <template v-else-if="expandedRowData || activeSpanNode">
+              <template v-if="expandedRowData || activeSpanNode">
 
               <!-- Trace Details (shown first) -->
               <template v-if="expandedTrace && expandedTrace.spans.length">
@@ -4759,32 +4636,8 @@ watch(() => route.query.log_view, (id) => {
 
             <!-- ═══ ATTRIBUTES TAB (full width) ═══ -->
             <template v-if="expandedTab === 'attributes'">
-              <!-- Log-only attributes -->
-              <template v-if="modalSource === 'log' && !expandedRowData && modalLogEntry">
-                <div v-if="Object.keys(modalLogEntry.resource_attrs).length" class="attr-tab-section">
-                  <div class="attr-tab-header">Resource Attributes</div>
-                  <div class="attr-tab-table">
-                    <div v-for="(val, key) in modalLogEntry.resource_attrs" :key="String(key)" class="attr-tab-row" @click.stop="addFilter(`resource.${String(key)}`, String(val))">
-                      <span class="attr-tab-k mono">{{ key }}</span>
-                      <span class="attr-tab-v mono">{{ val }}</span>
-                      <span class="attr-tab-action">&#xBB;</span>
-                    </div>
-                  </div>
-                </div>
-                <div v-if="Object.keys(modalLogEntry.event_attrs).length" class="attr-tab-section">
-                  <div class="attr-tab-header">Log Attributes</div>
-                  <div class="attr-tab-table">
-                    <div v-for="(val, key) in modalLogEntry.event_attrs" :key="String(key)" class="attr-tab-row" @click.stop="addFilter(`log.${String(key)}`, String(val))">
-                      <span class="attr-tab-k mono">{{ key }}</span>
-                      <span class="attr-tab-v mono">{{ typeof val === 'object' ? JSON.stringify(val) : val }}</span>
-                      <span class="attr-tab-action">&#xBB;</span>
-                    </div>
-                  </div>
-                </div>
-                <div v-if="!Object.keys(modalLogEntry.event_attrs).length && !Object.keys(modalLogEntry.resource_attrs).length" class="attr-tab-empty">No attributes found.</div>
-              </template>
               <!-- Span attributes -->
-              <template v-else-if="expandedRowData || activeSpanNode">
+              <template v-if="expandedRowData || activeSpanNode">
                 <div class="attr-tab-section">
                   <div class="attr-tab-header">Span Attributes</div>
                   <div class="attr-tab-table">
@@ -4801,25 +4654,25 @@ watch(() => route.query.log_view, (id) => {
 
             <template v-if="expandedTab === 'context'">
               <aside class="investigation-rail">
-                <div class="ir-eyebrow">Investigation context</div>
-                <h3>{{ activeSpanNode?.service_name || expandedRowData?.service_name || modalLogEntry?.service_name || 'Selected event' }}</h3>
-                <div class="ir-summary">
+                <div v-if="!inspectedLog" class="ir-eyebrow">Investigation context</div>
+                <h3 v-if="!inspectedLog">{{ activeSpanNode?.service_name || expandedRowData?.service_name || modalLogEntry?.service_name || 'Selected event' }}</h3>
+                <div v-if="expandedTrace || traceLogs.length" class="ir-summary">
                   <span v-if="expandedTrace"><b>{{ expandedTrace.span_count }}</b> spans</span>
                   <span v-if="expandedTrace"><b>{{ expandedTrace.services.length }}</b> services</span>
                   <span v-if="traceLogs.length"><b>{{ traceLogs.length }}</b> trace events</span>
                 </div>
                 <div class="ir-actions">
-                  <router-link v-if="expandedRowData?.trace_id || modalLogEntry?.trace_id" :to="`/trace/${expandedRowData?.trace_id || modalLogEntry?.trace_id}`" class="ir-primary">Open full trace</router-link>
+                  <router-link v-if="!inspectedLog && (expandedRowData?.trace_id || modalLogEntry?.trace_id)" :to="`/trace/${expandedRowData?.trace_id || modalLogEntry?.trace_id}`" class="ir-primary">Open full trace</router-link>
                   <button class="ir-action" @click="openServiceContext">Open service health</button>
-                  <button class="ir-action" @click="openInvestigationContext">Investigate with AI</button>
+                  <button v-if="!inspectedLog || features.sre_agent" class="ir-action" @click="openInvestigationContext">Investigate with AI</button>
                 </div>
                 <section class="ir-section">
-                  <div class="ir-section-title">Correlated signals</div>
+                  <div class="ir-section-title">{{ inspectedLog ? 'Surrounding logs' : 'Correlated signals' }}</div>
                   <template v-if="modalLogEntry">
                     <!-- The surrounding-logs query is scoped by whichever identity
                          attributes are picked here. Without a picker the action
                          had nothing to filter on and silently did nothing. -->
-                    <p class="ir-hint">Pick the attributes that identify this source, then load the logs around it.</p>
+                    <p class="ir-hint">Choose which fields must match this log.</p>
                     <div class="ir-chips">
                       <button
                         v-for="attr in getContextStreamAttrs(modalLogEntry)"
@@ -4838,7 +4691,7 @@ watch(() => route.query.log_view, (id) => {
                       :disabled="contextStreamSelectedAttrs.size === 0"
                       :title="contextStreamSelectedAttrs.size === 0 ? 'Select at least one attribute above' : ''"
                       @click="openContextStream(modalLogEntry)"
-                    >Show surrounding logs {{ contextStreamRadiusLabel }}</button>
+                    >Show surrounding logs</button> <span class="ir-hint">{{ contextStreamRadiusLabel }}</span>
                   </template>
                   <button v-else-if="traceLogs.length" class="ir-link" @click="expandedTab = null">Review {{ traceLogs.length }} trace log events</button>
                   <p v-else class="ir-empty">No correlated log events were collected for this selection.</p>
@@ -4861,7 +4714,7 @@ watch(() => route.query.log_view, (id) => {
     <Teleport to="body">
     <Transition name="slide-down">
       <div v-if="contextStreamOpen" class="detail-overlay ctx-overlay" @click.self="closeContextStream()">
-      <div class="detail-panel ctx-stream-panel" @click.stop>
+      <div ref="contextPanel" class="detail-panel ctx-stream-panel" role="dialog" aria-label="Surrounding logs" aria-modal="true" tabindex="-1" @keydown.stop="handleContextKey" @click.stop>
         <div class="detail-panel-inner">
           <!-- Header -->
           <div class="dp-header">
@@ -4870,7 +4723,7 @@ watch(() => route.query.log_view, (id) => {
               <span class="ctx-time-badge">{{ contextStreamRadiusLabel }}</span>
             </div>
             <div class="dp-header-right">
-              <button class="dp-close" @click="closeContextStream()" title="Close (Esc)">&times;</button>
+              <button class="dp-close" aria-label="Close surrounding logs" @click="closeContextStream()" title="Close (Esc)">&times;</button>
             </div>
           </div>
 
