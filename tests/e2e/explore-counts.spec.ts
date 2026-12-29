@@ -499,3 +499,91 @@ test('live refresh keeps the selected log stable and resumes on close', async ({
   await page.clock.fastForward(15_000)
   await expect(row).toContainText('New live event')
 })
+
+test('Explore opens the chosen default without changing the current investigation or overriding links', async ({ page }, testInfo) => {
+  const state = await stubExplore(page)
+  let featureLoads = 0
+  await page.route('**/api/v1/features', route => {
+    featureLoads++
+    return route.fulfill({ json: { rum: true } })
+  })
+  await page.route('**/api/v1/rum/apps', route => route.fulfill({ json: { apps: [] } }))
+  await page.route('**/api/v1/rum/query', route => route.fulfill({ json: { rows: [], total: 0 } }))
+  const picker = page.getByRole('combobox', { name: 'Default Explore view' })
+  const signal = (name: string) => page.getByRole('group', { name: 'Signal type' }).getByRole('button', { name, exact: true })
+  const home = page.getByRole('link', { name: 'Rush Observability home' })
+  await page.goto('/')
+  await expect(signal('APM')).toHaveAttribute('aria-pressed', 'true')
+  await expect(picker).toHaveValue('apm')
+  await expect(picker.locator('option')).toHaveText(['APM', 'Logs', 'RUM'])
+  await picker.selectOption('logs')
+  await expect(signal('APM')).toHaveAttribute('aria-pressed', 'true')
+  await home.click()
+  await expect(signal('Logs')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('[data-log-i="0"]')).toBeVisible()
+  await page.locator('.explore-toolbar').screenshot({ path: testInfo.outputPath('logs.png') })
+  state.searches.length = 0
+  await page.goto('/')
+  await expect(page.locator('[data-log-i="0"]')).toBeVisible()
+  expect(state.searches.every(search => search.signal === 'logs')).toBe(true)
+  await picker.selectOption('rum')
+  await signal('APM').click()
+  await expect(signal('APM')).toHaveAttribute('aria-pressed', 'true')
+  await expect(picker).toHaveValue('rum')
+  state.searches.length = 0
+  featureLoads = 0
+  await page.goto('/')
+  await expect(signal('RUM')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page).toHaveURL(/\/explore\/rum/)
+  expect(featureLoads).toBe(1)
+  expect(state.searches).toHaveLength(0)
+  await signal('APM').click()
+  await expect(signal('APM')).toHaveAttribute('aria-pressed', 'true')
+  await page.goto('/?mode=logs&q=checkout')
+  await expect(signal('Logs')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('textbox', { name: 'Search traces and logs' })).toHaveValue('checkout')
+  await page.goto('/?mode=spans')
+  await expect(signal('APM')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page).toHaveURL(/mode=spans/)
+  await home.click()
+  await expect(signal('RUM')).toHaveAttribute('aria-pressed', 'true')
+  await picker.selectOption('apm')
+  await home.click()
+  await expect(signal('APM')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page).toHaveURL(/mode=traces/)
+})
+
+test('Explore only offers enabled defaults and keeps the saved preference when it falls back', async ({ page }, testInfo) => {
+  const state = await stubExplore(page)
+  let rum = true
+  const signals = { apm: true, logs: true, rum: true }
+  await page.route('**/api/v1/features', route => route.fulfill({ json: { rum } }))
+  await page.route('**/api/v1/tenants', route => route.fulfill({ json: { tenants: [{ name: 'default', enabled: true, signals }] } }))
+  const picker = page.getByRole('combobox', { name: 'Default Explore view' })
+  await page.goto('/')
+  await picker.selectOption('rum')
+  rum = false
+  await page.goto('/')
+  await expect(picker).toHaveValue('apm')
+  await expect(picker.locator('option')).toHaveText(['APM', 'Logs'])
+  await expect(page.getByRole('button', { name: 'RUM', exact: true })).toHaveCount(0)
+  rum = true
+  signals.rum = false
+  await page.goto('/')
+  await expect(picker.locator('option')).toHaveText(['APM', 'Logs'])
+  signals.apm = false
+  state.searches.length = 0
+  await page.goto('/')
+  await expect(page.locator('[data-log-i="0"]')).toBeVisible()
+  await expect(picker).toHaveCount(0)
+  expect(state.searches.every(search => search.signal === 'logs')).toBe(true)
+  signals.rum = true
+  await page.route('**/api/v1/rum/apps', route => route.fulfill({ json: { apps: [] } }))
+  await page.route('**/api/v1/rum/query', route => route.fulfill({ json: { rows: [], total: 0 } }))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/')
+  await expect(picker).toHaveValue('rum')
+  await expect(picker.locator('option')).toHaveText(['Logs', 'RUM'])
+  await expect(page).toHaveURL(/\/explore\/rum/)
+  await page.locator('.explore-toolbar').screenshot({ path: testInfo.outputPath('rum-mobile.png') })
+})

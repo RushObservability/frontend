@@ -298,7 +298,7 @@ let livePolling = false
 const liveNewIds = ref(new Set<string>())
 let livePrevIds = new Set<string>()
 
-function setViewMode(mode: 'spans' | 'logs') {
+function switchSignal(mode: 'spans' | 'logs') {
   if (mode !== viewMode.value) {
     alertScope.value = null
     alertScopeError.value = false
@@ -306,12 +306,16 @@ function setViewMode(mode: 'spans' | 'logs') {
     serviceTagError.value = false
   }
   viewMode.value = mode
+}
+
+function setViewMode(mode: 'spans' | 'logs') {
+  switchSignal(mode)
   const query = { ...route.query }
   if (mode === 'logs') {
     delete query.service_tag
     query.mode = 'logs'
   } else {
-    delete query.mode
+    query.mode = tracesOnly.value ? 'traces' : 'spans'
   }
   router.replace({ query })
   // Always re-search when switching modes — refreshes both the list
@@ -4206,12 +4210,20 @@ watch([activeTenant, storageUserId], async () => {
   await search({ skipHistory: true })
 })
 
-watch(() => route.query.log_view, (id) => {
+// The sidebar and command palette can navigate between modes on the same
+// route. Vue reuses this component, so the mount hook won't run again.
+watch([() => route.query.mode, () => route.query.log_view], ([mode, id]) => {
+  if (!searchReady || route.name !== 'explore') return
   const next = typeof id === 'string' ? id : ''
-  if (next === selectedLogViewId.value) return
-  selectedLogViewId.value = next; customLogColumns.value = null
-  if (route.query.mode === 'logs') viewMode.value = 'logs'
-  search({ skipHistory: true })
+  const signal = mode === 'logs' ? 'logs' : 'spans'
+  if (signal === 'spans' && (!apmEnabled.value || (mode !== 'traces' && mode !== 'spans'))) return
+  const changeTraces = signal === 'spans' && tracesOnly.value !== (mode === 'traces')
+  if (signal === viewMode.value && next === selectedLogViewId.value && !changeTraces) return
+  selectedLogViewId.value = next
+  customLogColumns.value = null
+  switchSignal(signal)
+  if (changeTraces) tracesOnly.value = mode === 'traces' // The tracesOnly watcher searches.
+  else search({ skipHistory: true })
 })
 </script>
 
@@ -4810,9 +4822,7 @@ watch(() => route.query.log_view, (id) => {
     <!-- ═══ Search ═══ -->
     <div class="search-section">
       <ExploreSearchToolbar
-        :apm-enabled="apmEnabled"
         :view-mode="viewMode"
-        :rum-enabled="features.rum !== false"
         :live="liveMode"
         :share-copied="shareCopied"
         :share-disabled="shareDisabled"

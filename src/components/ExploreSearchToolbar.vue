@@ -1,8 +1,17 @@
 <script setup lang="ts">
+import { ref } from 'vue'
+import { useExploreDefault } from '../composables/useExploreDefault'
+
+const { choices, current, save, apmEnabled, rumEnabled } = useExploreDefault()
+const saveFailed = ref(false)
+
+function changeDefault(event: Event) {
+  const select = event.target as HTMLSelectElement
+  saveFailed.value = !save(select.value)
+  if (saveFailed.value) select.value = current.value
+}
+
 defineProps<{
-  apmEnabled: boolean
-  /** Adds a RUM mode that opens the RUM event search. */
-  rumEnabled?: boolean
   viewMode: 'spans' | 'logs' | 'rum'
   live: boolean
   shareCopied: boolean
@@ -26,6 +35,13 @@ const emit = defineEmits<{
         <button type="button" :class="{ active: viewMode === 'logs' }" :aria-pressed="viewMode === 'logs'" @click="emit('setMode', 'logs')">Logs</button>
         <button v-if="rumEnabled" type="button" :class="{ active: viewMode === 'rum' }" :aria-pressed="viewMode === 'rum'" @click="emit('setMode', 'rum')">RUM</button>
       </div>
+      <label v-if="choices.length > 1" class="explore-default" title="Open Explore with this view by default in this browser">
+        Default
+        <select :value="current" aria-label="Default Explore view" @change="changeDefault">
+          <option v-for="choice in choices" :key="choice.id" :value="choice.id">{{ choice.label }}</option>
+        </select>
+      </label>
+      <span v-if="saveFailed" role="alert">Couldn’t save the default in this browser.</span>
       <slot name="view" />
     </div>
     <div class="explore-toolbar-actions">
@@ -52,6 +68,12 @@ const emit = defineEmits<{
 <style scoped>
 .explore-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .explore-toolbar-mode, .explore-toolbar-actions { display: flex; align-items: center; gap: 8px; }
+.explore-toolbar-mode { flex-wrap: wrap; min-width: 0; }
+.explore-default { display: inline-flex; align-items: center; gap: 6px; margin-inline: 4px; font-size: 11px; color: var(--text-secondary); }
+.explore-default select { min-height: 30px; padding: 0 6px; border: 1px solid var(--border-default); border-radius: 4px; background: var(--bg-surface); color: var(--text-primary); font-weight: 600; cursor: pointer; }
+.explore-default select:hover { border-color: var(--border-strong); }
+.explore-default select:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.explore-toolbar-mode [role=alert] { color: var(--error); font-size: 12px; }
 .explore-toolbar-actions { justify-content: flex-end; min-width: 0; flex-wrap: wrap; }
 .explore-mode-toggle { display: flex; gap: 2px; padding: 2px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 5px; }
 .explore-mode-toggle button { min-height: 28px; padding: 0 12px; color: var(--text-secondary); background: transparent; border: 0; border-radius: 3px; font-size: 11px; font-weight: 650; }

@@ -15,7 +15,7 @@ import { formatDurationMs, nsToMs } from '../lib/rumTime'
 const route = useRoute()
 const router = useRouter()
 const api = useApi()
-const { activeTenant, apmEnabled } = useTenant()
+const { activeTenant } = useTenant()
 const minutes = useTimeRangePreference()
 
 const PAGE_SIZE = 100
@@ -33,7 +33,7 @@ const shareCopied = ref(false)
 let generation = 0
 
 function setMode(mode: 'spans' | 'logs' | 'rum') {
-  if (mode === 'spans') void router.push({ name: 'explore' })
+  if (mode === 'spans') void router.push({ name: 'explore', query: { mode: 'traces' } })
   else if (mode === 'logs') void router.push({ name: 'explore', query: { mode: 'logs' } })
 }
 
@@ -100,8 +100,6 @@ watch([minutes, activeTenant, app], () => search(), { immediate: true })
   <div class="rum-section rum-explore">
     <div class="search-section">
       <ExploreSearchToolbar
-        :apm-enabled="apmEnabled"
-        :rum-enabled="true"
         view-mode="rum"
         :live="false"
         :share-copied="shareCopied"
