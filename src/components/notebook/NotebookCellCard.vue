@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { useFeatures } from '../../composables/useFeatures'
 import { useApi } from '../../composables/useApi'
 import { useWidgetData } from '../../composables/useWidgetData'
 import { parseSearchQuery } from '../../lib/searchQuery'
@@ -43,7 +44,14 @@ const ROW_LIMIT = 50
 const isQuery = computed(() => props.cell.cell_type !== 'note')
 // Filters copied from Explore that the search text can't hold (see filtersToSearch).
 const fixedFilters = computed(() => (props.cell.query_config.filters as Filter[] | undefined) ?? [])
-const range = computed(() => resolveCellTime(props.notebook, props.cell.time, props.now))
+const { features } = useFeatures()
+const savedRange = computed(() => resolveCellTime(props.notebook, props.cell.time, props.now))
+const range = computed(() => {
+  const { from, to } = savedRange.value
+  const limit = features.value.max_time_range_secs
+  if (!limit || Date.parse(to) - Date.parse(from) <= limit * 1000) return savedRange.value
+  return { from: new Date(Date.parse(to) - limit * 1000).toISOString(), to }
+})
 const ruler = computed(() => rulerSegment(props.notebook, range.value, props.now))
 const typeLabel = computed(() => ({ note: 'Note', logs: 'Logs', spans: 'Traces', panel: 'Panel', promql: 'PromQL' })[props.cell.cell_type])
 const typeIcon = computed(() => ({ note: '¶', logs: '≡', spans: '⇶', panel: '◫', promql: '∿' })[props.cell.cell_type])
@@ -83,7 +91,7 @@ const spanRows = ref<RushEvent[]>([])
 const expandedLog = ref<number | null>(null)
 
 function submitSearch() {
-  if (search.value !== props.cell.query_config.search) emit('update', { query_config: { ...props.cell.query_config, search: search.value } })
+  if (props.canWrite && search.value !== props.cell.query_config.search) emit('update', { query_config: { ...props.cell.query_config, search: search.value } })
   else load()
 }
 
@@ -213,6 +221,10 @@ function severityClass(sev: string): string {
       </div>
     </header>
 
+    <p v-if="isQuery && range.from !== savedRange.from" role="note" class="nb-muted">
+      The query limit restricts this cell to {{ formatRange(range) }}. The saved time range is unchanged.
+    </p>
+
     <!-- Note -->
     <div v-if="cell.cell_type === 'note'" class="nb-note">
       <textarea
@@ -246,6 +258,7 @@ function severityClass(sev: string): string {
       <form class="nb-search" @submit.prevent="submitSearch">
         <input
           v-model="search"
+          :readonly="!canWrite"
           class="nb-search-input mono"
           :placeholder="cell.cell_type === 'logs' ? 'service_name=checkout severity_text=ERROR card declined' : 'service_name=payments duration_ns>2000000000'"
           :aria-label="`${typeLabel} search`"
@@ -302,7 +315,7 @@ function severityClass(sev: string): string {
         />
       </div>
       <div v-else class="nb-muted nb-panel-empty">
-        <p>Pick what this panel charts.</p>
+        <p>{{ canWrite ? 'Pick what this panel charts.' : 'No query configured for this panel.' }}</p>
       </div>
       <div v-if="canWrite" class="nb-panel-actions">
         <button type="button" class="nb-btn" @click="editingPanel = true">{{ panelConfigured ? 'Edit query' : 'Choose query' }}</button>

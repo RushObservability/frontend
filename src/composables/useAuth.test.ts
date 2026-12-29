@@ -67,6 +67,20 @@ describe('useAuth session expiration', () => {
     expect(auth.sessionIdleDeadlineMs.value).toBe(1_090_000)
   })
 
+  it('drops the previous account when its session expires on a guest-enabled server', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(Response.json({ user: { id: 'admin', username: 'admin', role: 'admin' } }))
+      .mockResolvedValueOnce(Response.json({ guest: true, user: null })))
+    const { useAuth } = await import('./useAuth')
+    const auth = useAuth()
+    await auth.checkSession()
+    expect(auth.canWrite.value).toBe(true)
+    await auth.refreshSession(false)
+    expect(auth.user.value).toBeNull()
+    expect(auth.canWrite.value).toBe(false)
+    expect(auth.sessionIdleDeadlineMs.value).toBeNull()
+  })
+
   it('clears cached identity after an authenticated API request returns 401', async () => {
     const user = {
       id: 'user-1',

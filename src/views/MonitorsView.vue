@@ -255,7 +255,7 @@ async function removeMonitor(id: string, ev: Event) {
       </div>
       <div v-if="monitors.length === 0">No alerts configured</div>
       <div v-else>No alerts match your filters</div>
-      <div class="text-secondary" style="font-size: 11px">
+      <div v-if="canWrite" class="text-secondary" style="font-size: 11px">
         <router-link to="/alerts/new" style="color: var(--amber)">Create your first alert</router-link> to start alerting
       </div>
     </div>

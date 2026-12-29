@@ -19,7 +19,7 @@ const emit = defineEmits<{
 
 const router = useRouter()
 const { tenants, activeTenant, setTenant } = useTenant()
-const { isAdmin } = useAuth()
+const { isAdmin, isGuest } = useAuth()
 const timeRangeMinutes = useTimeRangePreference()
 
 const query = ref('')
@@ -125,6 +125,8 @@ const actions = computed<PaletteAction[]>(() => {
       },
     })
   }
+
+  if (isGuest.value) return items
 
   // Quick actions
   const visibleNavigationIds = new Set(

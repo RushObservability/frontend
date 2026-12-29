@@ -2,7 +2,7 @@ import { computed, readonly, ref } from 'vue'
 import { recordOperationalMetric } from '../lib/operationalTelemetry'
 
 // Use the app's /api proxy, not nginx's own health route or the public ingest URL.
-// With no cookie, query-api returns 401 without renewing a user's session.
+// With no cookie, query-api returns 401 or a guest response without renewing a session.
 export const API_AVAILABILITY_PATH = '/api/v1/auth/me'
 const HEALTHY_INTERVAL_MS = 15_000
 const IDLE_INTERVAL_MS = 60_000
@@ -86,7 +86,7 @@ export function createApiAvailabilityMonitor() {
           reason = 'invalid_response'
           const body = await response.json()
           // Reject an SPA fallback or an unrelated proxy response with HTTP 200.
-          reachable = typeof body?.user?.id === 'string'
+          reachable = typeof body?.user?.id === 'string' || (body?.guest === true && body.user === null)
         } else {
           reason = response.status >= 500 ? 'http_5xx' : response.ok ? 'invalid_response' : 'http_error'
           await response.body?.cancel()

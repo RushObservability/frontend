@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useAuth } from '../composables/useAuth'
 import { onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DataTable from '../components/DataTable.vue'
@@ -12,6 +13,7 @@ import type { Filter, RumRecord } from '../types'
 import { parseSearchQuery } from '../lib/searchQuery'
 import { formatDurationMs, nsToMs } from '../lib/rumTime'
 
+const { isGuest } = useAuth()
 const route = useRoute()
 const router = useRouter()
 const api = useApi()
@@ -141,7 +143,7 @@ watch([minutes, activeTenant, app], () => search(), { immediate: true })
             <th scope="col">Event</th>
             <th scope="col">Page</th>
             <th scope="col">User</th>
-            <th scope="col">Session</th>
+            <th v-if="!isGuest" scope="col">Session</th>
             <th scope="col">Trace</th>
           </tr>
         </thead>
@@ -153,7 +155,7 @@ watch([minutes, activeTenant, app], () => search(), { immediate: true })
             <td class="rum-mono rum-ellipsis" :title="eventText(row)">{{ eventText(row) || '—' }}</td>
             <td class="rum-mono rum-ellipsis" :title="row.PagePath">{{ row.PagePath || '—' }}</td>
             <td>{{ row.UserId || '—' }}</td>
-            <td><RouterLink v-if="row.SessionId && row.AppName" :to="sessionLink(row)">Open</RouterLink></td>
+            <td v-if="!isGuest"><RouterLink v-if="row.SessionId && row.AppName" :to="sessionLink(row)">Open</RouterLink></td>
             <td><RouterLink v-if="row.TraceId" :to="{ name: 'trace', params: { traceId: row.TraceId } }">View</RouterLink></td>
           </tr>
         </tbody>

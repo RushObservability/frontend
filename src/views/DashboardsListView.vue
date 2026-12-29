@@ -8,7 +8,7 @@ import type { Dashboard, DashboardTemplate, DashboardExport } from '../types'
 
 const router = useRouter()
 const api = useApi()
-const { canWrite } = useAuth()
+const { canWrite, isGuest } = useAuth()
 
 const dashboards = ref<Dashboard[]>([])
 const showCreate = ref(false)
@@ -250,12 +250,12 @@ function formatDate(ts: string): string {
     <div v-if="dashboards.length" class="library-summary" aria-label="Dashboard library summary">
       <div class="summary-primary">
         <span class="summary-value mono">{{ dashboardCounts.all }}</span>
-        <span class="summary-label">boards available</span>
+        <span class="summary-label">{{ dashboardCounts.all === 1 ? 'dashboard' : 'dashboards' }} available</span>
       </div>
       <div class="summary-divider"></div>
       <div class="summary-stat"><span class="scope-dot scope-dot--tenant"></span>{{ dashboardCounts.tenant }} team</div>
       <div class="summary-stat"><span class="scope-dot scope-dot--global"></span>{{ dashboardCounts.global }} global</div>
-      <div class="summary-stat"><span class="scope-dot scope-dot--private"></span>{{ dashboardCounts.private }} private</div>
+      <div v-if="!isGuest" class="summary-stat"><span class="scope-dot scope-dot--private"></span>{{ dashboardCounts.private }} private</div>
       <div v-if="newestUpdate" class="summary-latest">
         Latest change <strong>{{ relativeDate(newestUpdate.updated_at) }}</strong>
       </div>
@@ -269,7 +269,7 @@ function formatDate(ts: string): string {
       </label>
       <div class="scope-filters" aria-label="Filter dashboards by visibility">
         <button
-          v-for="scope in (['all', 'tenant', 'global', 'private'] as const)"
+          v-for="scope in (isGuest ? ['all', 'tenant', 'global'] as const : ['all', 'tenant', 'global', 'private'] as const)"
           :key="scope"
           :class="{ active: scopeFilter === scope }"
           @click="scopeFilter = scope"
@@ -402,7 +402,7 @@ function formatDate(ts: string): string {
     <div v-else-if="dashboards.length === 0 && !api.loading.value" class="empty-state card">
       <div class="empty-state-icon">&#9632;</div>
       <div>No dashboards yet</div>
-      <div class="text-secondary" style="font-size: 11px">Start from a template, or build one from scratch.</div>
+      <div v-if="canWrite" class="text-secondary" style="font-size: 11px">Start from a template, or build one from scratch.</div>
       <div v-if="canWrite" class="empty-actions">
         <button class="btn-create" @click="openTemplates">Start from template</button>
         <button class="btn-secondary" @click="showCreate = true">New dashboard</button>
@@ -417,7 +417,7 @@ function formatDate(ts: string): string {
             <th class="dt-col-vis sortable" @click="setSort('visibility')">Scope<span class="dt-sort">{{ sortInd('visibility') }}</span></th>
             <th class="dt-col-tags">Tags</th>
             <th class="dt-col-updated sortable" @click="setSort('updated_at')">Updated<span class="dt-sort">{{ sortInd('updated_at') }}</span></th>
-            <th class="dt-col-actions"></th>
+            <th v-if="!isGuest" class="dt-col-actions"></th>
           </tr>
         </thead>
         <tbody>
@@ -450,7 +450,7 @@ function formatDate(ts: string): string {
               <strong>{{ relativeDate(dash.updated_at) }}</strong>
               <span class="mono text-muted">{{ formatDate(dash.updated_at) }}</span>
             </td>
-            <td class="dt-col-actions">
+            <td v-if="!isGuest" class="dt-col-actions">
               <button class="dash-action-btn" title="Export dashboard" aria-label="Export dashboard" @click.stop="exportDash(dash.id)">Export</button>
               <button v-if="canWrite" class="dash-delete" title="Delete dashboard" aria-label="Delete dashboard" @click.stop="pendingDelete = dash">Delete</button>
             </td>

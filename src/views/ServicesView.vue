@@ -20,12 +20,12 @@ const ServiceMap = defineAsyncComponent(() => import('../components/ServiceMap.v
 const router = useRouter()
 const route  = useRoute()
 const api = useApi()
-const { canWrite } = useAuth()
+const { canWrite, isGuest } = useAuth()
 // The Services page is built entirely from APM (trace/span) data, so it can't
 // function when APM is disabled for the active tenant. Load the tenant list (if
 // needed) so we know whether to show the "needs APM" notice instead.
 const { apmEnabled, loadTenants: loadTenantSignals, loaded: tenantsLoaded } = useTenant()
-if (!tenantsLoaded.value) loadTenantSignals()
+if (!isGuest.value && !tenantsLoaded.value) loadTenantSignals()
 const serviceNames = ref<string[]>([])
 const services = ref<ServiceEntry[]>([])
 const searchFilter = ref('')

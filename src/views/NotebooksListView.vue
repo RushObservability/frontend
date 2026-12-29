@@ -109,7 +109,7 @@ function windowLabel(nb: Notebook): string {
     <EmptyState
       v-else-if="!notebooks.length"
       icon="▤"
-      title="Start your first incident notebook"
+      :title="canWrite ? 'Start your first incident notebook' : 'No shared notebooks'"
       description="Keep the notes, searches, and charts from an incident in one place, each pinned to the time that matters."
     />
     <ul v-else class="nb-list">

@@ -14,7 +14,7 @@ import { sendInTurn, sendInTurnSummary } from '../lib/sendInTurn'
 const route = useRoute()
 const router = useRouter()
 const api = useApi()
-const { canWrite } = useAuth()
+const { canWrite, isGuest } = useAuth()
 
 // ═══ Types ═══
 interface MetricMonitor {
@@ -929,7 +929,7 @@ function onDocClick(e: MouseEvent) {
 // ═══ Lifecycle ═══
 let channelsLoaded = false
 watch(activeTab, async tab => {
-  if (tab !== 'monitors' || channelsLoaded) return
+  if (isGuest.value || tab !== 'monitors' || channelsLoaded) return
   try {
     channels.value = (await api.listChannels()).channels
     channelsLoaded = true
@@ -1307,7 +1307,7 @@ onUnmounted(() => {
                 <span class="meta-value mono">{{ config.sensitivity.toFixed(1) }}σ · α {{ config.alpha.toFixed(2) }}</span>
               </div>
             </div>
-            <div class="detector-routing" v-if="config.channelIds?.length">
+            <div class="detector-routing" v-if="!isGuest && config.channelIds?.length">
               <span class="meta-label">Notifies</span>
               <span v-for="chId in config.channelIds" :key="chId" class="channel-badge">{{ channels.find(c => c.id === chId)?.name || chId }}</span>
             </div>
@@ -1344,7 +1344,7 @@ onUnmounted(() => {
               <span class="chart-badge" :class="m.anomalyCount > 0 ? 'has-anomalies' : 'clear'" v-else>
                 {{ m.anomalyCount > 0 ? `${m.anomalyCount} anomalies` : 'clear' }}
               </span>
-              <span class="alert-action" v-if="m.anomalyCount > 0">
+              <span class="alert-action" v-if="canWrite && m.anomalyCount > 0">
                 <button
                   class="alert-bell"
                   :class="{ sent: alertSent.has(chartAlertKey(config.id, m)) }"
@@ -1444,7 +1444,7 @@ onUnmounted(() => {
     <div class="empty-panel card" v-if="configsLoaded && !visibleSaved.length">
       <div class="empty-icon">&#128225;</div>
       <div class="empty-text">No detectors configured yet</div>
-      <div class="empty-sub">Create a detector to learn a signal’s normal range and surface unexpected changes.</div>
+      <div v-if="canWrite" class="empty-sub">Create a detector to learn a signal’s normal range and surface unexpected changes.</div>
       <router-link v-if="canWrite" to="/anomaly/add" class="add-btn empty-add">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
           <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>

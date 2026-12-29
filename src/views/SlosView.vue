@@ -203,7 +203,7 @@ function humanize(n: number): string {
         </svg>
       </div>
       <div class="sv-empty-title">No SLOs defined</div>
-      <div class="sv-empty-sub">Create one to track reliability targets across your system</div>
+      <div v-if="canWrite" class="sv-empty-sub">Create one to track reliability targets across your system</div>
     </div>
 
     <!-- SLO Table -->

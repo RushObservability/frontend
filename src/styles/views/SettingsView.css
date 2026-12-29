@@ -776,6 +776,10 @@ select.form-input { padding-right: 32px; }
   border-radius: 50%;
   transition: transform 0.2s, background 0.2s;
 }
+.toggle input:focus-visible + .toggle-slider {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
 .toggle input:checked + .toggle-slider {
   background: var(--amber-dim);
   border-color: var(--amber);
@@ -3168,6 +3172,18 @@ select.form-input { padding-right: 32px; }
   border: 1px solid var(--border-default);
   border-radius: var(--r-sm);
   background: var(--border-default);
+}
+
+.guest-policy .agent-tenant-list {
+  max-height: 220px;
+  overflow-y: auto;
+  grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr));
+}
+
+.guest-policy .agent-access-save { flex-wrap: wrap; }
+
+@media (max-width: 600px) {
+  .guest-policy .agent-access-modes { grid-template-columns: 1fr; }
 }
 
 .agent-tenant-row {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useAuth } from '../composables/useAuth'
 import { useApi } from '../composables/useApi'
 import InvestigationPanel from '../components/InvestigationPanel.vue'
 import { PanelCard, TablePanel, TimeSeriesPanel } from '../components/panels'
@@ -15,6 +16,7 @@ const props = defineProps<{ ruleId: string }>()
 const route = useRoute()
 const router = useRouter()
 const api = useApi()
+const { canWrite } = useAuth()
 
 // ═══ State ═══
 const rule = ref<AnomalyRule | null>(null)
@@ -912,7 +914,7 @@ onMounted(async () => {
         <span class="page-title" v-else>Rule not found</span>
         <span class="state-badge mono" :class="rule?.state" v-if="rule">{{ rule.state }}</span>
       </div>
-      <div class="page-header-right" v-if="focusedEvent">
+      <div class="page-header-right" v-if="focusedEvent && canWrite">
         <button class="btn btn-ai" @click="openInvestigation">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>

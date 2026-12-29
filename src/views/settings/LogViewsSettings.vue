@@ -106,7 +106,7 @@ function save() {
         <label class="view-tenant">Tenant
           <select aria-label="Log views tenant" :value="activeTenant" :disabled="loading || saving || !!draft" @change="setTenant(($event.target as HTMLSelectElement).value)">
             <option v-if="!tenants.some(tenant => tenant.name === activeTenant)" :value="activeTenant">{{ activeTenantName }}</option>
-            <option v-for="tenant in tenants" :key="tenant.id" :value="tenant.name">{{ tenant.name }}</option>
+            <option v-for="tenant in tenants" :key="tenant.name" :value="tenant.name">{{ tenant.name }}</option>
           </select>
         </label>
         <p>Shared views are available to everyone in this tenant. Personal views are visible only to you.</p>

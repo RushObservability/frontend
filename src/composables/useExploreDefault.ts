@@ -45,8 +45,8 @@ export function useExploreDefault() {
 
 // Resolve the landing page before mounting a view so a RUM default never
 // starts an APM query. Explicit links bypass this lookup entirely.
-export async function exploreLanding() {
-  if (!tenantsLoaded.value) await loadTenants()
+export async function exploreLanding(guest = false) {
+  if (!guest && !tenantsLoaded.value) await loadTenants()
   if (!featuresLoaded.value) await loadFeatures()
   const view = current.value === 'global' ? globalChoice.value?.id ?? 'logs' : current.value
   if (view === 'rum') return { name: 'explore-rum' }

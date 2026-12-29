@@ -1,6 +1,8 @@
 import { installRouterHealth } from './lib/applicationHealth'
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuth } from './composables/useAuth'
+import { useFeatures } from './composables/useFeatures'
+import { guestRoute } from './navigation'
 import { exploreLanding } from './composables/useExploreDefault'
 import { useTenant } from './composables/useTenant'
 import { frontendEdition } from './edition/manifest'
@@ -366,14 +368,16 @@ function takeLinkTenant(): string {
 router.beforeEach(async (to) => {
   if (to.meta.public) return true
 
-  const { isAuthenticated, isAdmin, checked, checkSession } = useAuth()
+  const { isAuthenticated, isGuest, isAdmin, checked, checkSession } = useAuth()
   const linkTenant = typeof to.query.tenant === 'string' ? to.query.tenant.trim() : ''
 
   if (!checked.value) {
     await checkSession()
   }
 
-  if (!isAuthenticated.value) {
+  const guestAllowed = isGuest.value && guestRoute(to.name) && !to.query.saved
+    && (!linkTenant || useTenant().tenants.value.some(t => t.name === linkTenant))
+  if (!isAuthenticated.value && !guestAllowed) {
     if (linkTenant) rememberLinkTenant(linkTenant)
     // Preserve only the path (not query params) in the redirect to avoid
     // leaking sensitive query string values into the URL and server logs.
@@ -382,7 +386,8 @@ router.beforeEach(async (to) => {
 
   // `?tenant=<name>` (from shared or MCP links) selects the tenant, then is
   // removed from the URL so it does not linger in later navigation.
-  const requestedTenant = linkTenant || takeLinkTenant()
+  // A pending login link belongs to the account that signs in, never a guest.
+  const requestedTenant = guestAllowed ? linkTenant : linkTenant || takeLinkTenant()
   if (requestedTenant) {
     const { tenant: _tenant, ...query } = to.query
     const target = { path: to.path, query, hash: to.hash }
@@ -400,7 +405,12 @@ router.beforeEach(async (to) => {
   }
 
   if (to.name === 'explore' && !to.hash && !Object.keys(to.query).length) {
-    return exploreLanding()
+    return exploreLanding(guestAllowed)
+  }
+
+  if (guestAllowed) {
+    const { loaded, loadFeatures } = useFeatures()
+    if (!loaded.value) await loadFeatures()
   }
 
   return true

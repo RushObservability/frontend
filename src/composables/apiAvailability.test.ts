@@ -119,10 +119,11 @@ describe('API availability', () => {
     expect(monitor.open.value).toBe(true)
   })
 
-  it('accepts an API identity response', async () => {
-    fetchMock.mockImplementation(async () => Response.json({ user: { id: 'test' } }))
+  it.each([{ user: { id: 'test' } }, { guest: true, user: null }])('accepts a valid API identity %j', async body => {
+    fetchMock.mockImplementation(async () => Response.json(body))
     monitor.start()
     await monitor.check()
+    await vi.advanceTimersByTimeAsync(2_000)
     expect(monitor.unavailable.value).toBe(false)
   })
 
