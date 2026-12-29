@@ -832,8 +832,8 @@ export function useApi() {
     await request(`/funnels/${encodePathSegment(id)}`, { method: 'DELETE' })
   }
 
-  async function runFunnel(id: string, from: string, to: string): Promise<FunnelResult> {
-    return await request(`/funnels/${encodePathSegment(id)}/run`, { method: 'POST', body: JSON.stringify({ from, to }) })
+  async function runFunnel(id: string, from: string, to: string, signal?: AbortSignal): Promise<FunnelResult> {
+    return await request(`/funnels/${encodePathSegment(id)}/run`, { method: 'POST', body: JSON.stringify({ from, to }), signal })
   }
 
   // ── SLO API ──
