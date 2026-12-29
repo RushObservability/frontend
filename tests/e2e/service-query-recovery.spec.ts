@@ -1,9 +1,10 @@
 import { test, expect, type Page } from '@playwright/test'
 import { queryUrl, queryBody, queryReply } from './query-contract'
 import { serviceDetail } from './service-detail'
+import type { ServiceGraph } from '../../src/types'
 
 async function stub(page: Page, chartBuckets = 1) {
-  const state = { ...serviceDetail(), failSeries: false, failGraph: false, intervals: [] as string[], reads: [] as URL[] }
+  const state = { ...serviceDetail(), graph: undefined as ServiceGraph | undefined, failSeries: false, failGraph: false, intervals: [] as string[], reads: [] as URL[] }
   await page.route('**/api/v1/**', async route => {
     const url = queryUrl(route.request())
     const path = url.pathname
@@ -15,7 +16,7 @@ async function stub(page: Page, chartBuckets = 1) {
     if (path === '/api/v1/query') body = { rows: [], total: 0 }
     if (path === '/api/v1/services/graph') {
       if (state.failGraph) { await route.fulfill({ status: 503, body: 'unavailable' }); return }
-      body = { nodes: [{ service_name: 'payments', request_count: 120, error_count: 6 }], edges: [] }
+      body = state.graph ?? { nodes: [{ service_name: 'payments', request_count: 120, error_count: 6 }], edges: [] }
     }
     if (path === '/api/v1/query/timeseries') {
       const request = queryBody(route.request())
@@ -272,6 +273,102 @@ test('a partial overview keeps successful panels and retries only the missing ta
   await page.getByRole('button', { name: 'Top Errors', exact: true }).click()
   await expect(page.getByText('No errors in this window')).toBeVisible()
   expect(state.reads.filter(url => url.pathname.endsWith('/services/errors'))).toHaveLength(1)
+})
+
+function serviceMapFixture() {
+  const nodes = ['gateway', 'articles', 'media', 'notifications', 'payments', 'users'].map((service_name, i) => ({
+    service_name, request_count: 180000 / (i + 1), error_count: [6660, 900, 0, 6700, 750, 90][i]!,
+    avg_duration_ms: 60, p50_ms: 0.1, p95_ms: 267.4, p99_ms: 1750,
+  }))
+  const edges = nodes.slice(1).map((n, i) => ({
+    source: 'gateway', target: n.service_name, request_count: [9000, 2500, 4800, 1800, 3600][i]!,
+    error_count: [180, 2, 600, 8, 0][i]!, avg_duration_ms: 116.2,
+  }))
+  return { nodes, edges }
+}
+
+test('service map uses traffic speed, preserves the layout on refresh and inspects calls', async ({ page }, testInfo) => {
+  const state = await stub(page)
+  const map = state.graph = serviceMapFixture()
+  await page.goto('/services?view=graph')
+  const graph = page.getByRole('region', { name: 'Service map' })
+  const gateway = graph.getByRole('button', { name: /^Inspect gateway/ })
+  const fast = graph.getByRole('button', { name: /gateway to articles/ })
+  const slow = graph.getByRole('button', { name: /gateway to payments/ })
+  await expect(gateway).toContainText('267.4ms')
+  await expect(fast).toHaveAccessibleName(/2.5 calls\/s, 2.0% errors, 116.2ms average/)
+  await expect(fast.locator('.track')).toHaveCSS('stroke-width', '2px')
+  await expect(slow.locator('.track')).toHaveCSS('stroke-width', '2px')
+  const speed = (el: Element) => parseFloat(getComputedStyle(el).animationDuration)
+  expect(await fast.locator('.flow').evaluate(speed)).toBeLessThan(await slow.locator('.flow').evaluate(speed))
+  await graph.getByRole('button', { name: 'Pause flow' }).click()
+  await expect(fast.locator('.flow')).toHaveCSS('animation-play-state', 'paused')
+  await graph.screenshot({ path: testInfo.outputPath('service-map.png') })
+  await gateway.press('Enter')
+  const detail = page.getByRole('complementary', { name: 'Map details' })
+  await expect(detail).toContainText('1.75s')
+  await detail.getByRole('button', { name: /articles/ }).click()
+  await expect(detail).toContainText('gateway → articles')
+  await expect(detail).toContainText('9,000')
+  await page.keyboard.press('Escape')
+  await expect(detail).toBeHidden()
+  await expect(gateway).toBeFocused()
+  await graph.getByRole('button', { name: 'Zoom in' }).click()
+  const path = await fast.locator('.track').getAttribute('d')
+  map.edges[0]!.request_count = 18_000
+  map.nodes.reverse()
+  map.edges.reverse()
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(fast).toContainText('5/s')
+  await expect(fast.locator('.track')).toHaveAttribute('d', path!)
+  await expect(graph.getByTitle('Reset zoom')).toHaveText('125%')
+  await graph.getByRole('button', { name: 'Fit to view' }).click()
+  await fast.locator('.rate').click()
+  await expect(detail).toContainText('18,000')
+  await detail.getByRole('button', { name: /Callee/ }).click()
+  await expect(detail.getByRole('heading', { name: 'articles' })).toBeVisible()
+  await detail.getByRole('button', { name: 'Open service' }).click()
+  await expect(page).toHaveURL(/services\/articles\?t=60/)
+})
+
+test('service map search includes direct neighbors and respects reduced motion on small screens', async ({ page }, testInfo) => {
+  const state = await stub(page)
+  state.graph = serviceMapFixture()
+  await page.setViewportSize({ width: 390, height: 840 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/services?view=graph')
+  const graph = page.locator('.service-map')
+  await expect(graph.locator('.flow').first()).toHaveCSS('animation-play-state', 'paused')
+  await expect(graph.locator('.node')).toHaveCount(6)
+  await expect(graph.getByRole('button', { name: 'Play flow' })).toBeVisible()
+  await graph.screenshot({ path: testInfo.outputPath('mobile-map.png') })
+  const input = graph.getByRole('searchbox')
+  await input.fill('pAy')
+  await expect(graph.locator('.node')).toHaveCount(2)
+  await expect(graph.locator('.connection')).toHaveCount(1)
+  await graph.getByRole('button', { name: /^Inspect payments/ }).click()
+  await expect(graph.locator('.inspector')).toContainText('gateway')
+  await graph.getByRole('button', { name: 'Close details' }).click()
+  await input.fill('nothing-matches')
+  await expect(graph).toContainText('No matching services')
+  await graph.getByRole('button', { name: 'Clear search' }).click()
+  await expect(graph.locator('.node')).toHaveCount(6)
+  expect(await graph.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+})
+
+test('service map distinguishes a failed query from an empty result and keeps the last good snapshot', async ({ page }) => {
+  const state = await stub(page)
+  state.failGraph = true
+  await page.goto('/services?view=graph')
+  await expect(page.getByText('Could not load the service map')).toBeVisible()
+  state.failGraph = false
+  const refresh = page.getByRole('button', { name: 'Refresh', exact: true })
+  await refresh.click()
+  await expect(page.getByText('No cross-service calls', { exact: true })).toBeVisible()
+  state.failGraph = true
+  await refresh.click()
+  await expect(page.getByText(/Showing the last successful service map/)).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Inspect payments/ })).toBeVisible()
 })
 
 test('catalog and graph share fresh data while Refresh forces a new read', async ({ page }) => {
