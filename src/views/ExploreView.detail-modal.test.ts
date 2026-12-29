@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import source from './ExploreView.vue?raw'
+import metrics from '../components/TraceServiceMetrics.vue?raw'
 
 function between(start: string, end: string): string {
   const from = source.indexOf(start)
@@ -18,13 +19,11 @@ describe('Explore detail modal', () => {
   })
 
   it('drops trace and APM responses for a row that is no longer open', () => {
-    for (const body of [
-      between('async function loadApmData(', 'async function loadApmFromSpanNode('),
-      between('async function loadTraceData(', 'function selectDetailTab('),
-      between('// Standalone log with trace_id', 'const modalLogEntry = computed('),
-    ]) {
-      expect(body).toContain('const generation = detailGeneration')
-      expect(body.match(/if \(generation === detailGeneration\) expanded(Apm|Trace)/g)).toHaveLength(3)
-    }
+    const load = between('async function loadTraceData(', 'function selectTraceSpan(')
+    expect(load).toContain('const generation = detailGeneration')
+    expect(load).toContain('if (generation !== detailGeneration) return')
+    expect(load.match(/if \(generation === detailGeneration\) expandedTrace/g)).toHaveLength(2)
+    expect(metrics).toContain('onCleanup(() => controller.abort())')
+    expect(metrics).toContain('if (!controller.signal.aborted) buckets.value')
   })
 })

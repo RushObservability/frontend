@@ -119,9 +119,9 @@ export function errorSpanInsights(spans: readonly SpanNode[], limit = 10): strin
 
 /** Human label for a span: HTTP route, else its name attribute, else a short id. */
 export function spanOperation(span: SpanNode): string {
-  if (span.http_method || span.http_path) return `${span.http_method} ${span.http_path}`.trim()
-  const name = span.attributes?.['name']
-  return typeof name === 'string' && name ? name : span.span_id.slice(0, 8)
+  if (span.http_method || (span.http_path && span.http_path !== '/')) return `${span.http_method} ${span.http_path}`.trim()
+  const name = span.span_name || span.attributes?.['name']
+  return typeof name === 'string' && name ? name : span.http_path || span.span_id.slice(0, 8)
 }
 
 export function formatSpanDuration(ns: number): string {

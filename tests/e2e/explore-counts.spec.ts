@@ -3,7 +3,7 @@ import { queryUrl, queryBody, queryReply } from './query-contract'
 import type { CountBucket, LogRecord, TraceResponse } from '../../src/types'
 
 async function stubExplore(page: Page, firstLog?: Partial<LogRecord>) {
-  const state = { latency: [] as Record<string, any>[], total: 410_936, kind: 'exact', summaryFails: false, searches: [] as Record<string, any>[], trace: null as TraceResponse | null, histogram: null as CountBucket[] | null }
+  const state = { metrics: null as Record<string, unknown>[] | null, latency: [] as Record<string, any>[], total: 410_936, kind: 'exact', summaryFails: false, searches: [] as Record<string, any>[], trace: null as TraceResponse | null, histogram: null as CountBucket[] | null }
   await page.route('**/api/v1/**', async route => {
     const path = queryUrl(route.request()).pathname
     let body: unknown = { views: [], services: [], buckets: [], keys: [], groups: [], values: [] }
@@ -11,7 +11,10 @@ async function stubExplore(page: Page, firstLog?: Partial<LogRecord>) {
     if (path === '/api/v1/tenants') body = { tenants: [{ id: 'default', name: 'default', enabled: true }] }
     if (path === '/api/v1/logs/context') body = { rows: [] }
     if (path.startsWith('/api/v1/traces/') && state.trace) body = state.trace
-    if (path === '/api/v1/query/timeseries') state.latency.push(queryBody(route.request()))
+    if (path === '/api/v1/query/timeseries') {
+      state.latency.push(queryBody(route.request()))
+      if (state.metrics) body = { buckets: state.metrics }
+    }
     if (path === '/api/v1/explore/search') {
       const query = queryBody(route.request())
       state.searches.push(query)
@@ -581,6 +584,8 @@ test('Explore only offers enabled defaults and keeps the saved preference when i
   await page.goto('/')
   await menu.click()
   await expect(picker.locator('option')).toHaveText(['Global (APM)', 'APM', 'Logs'])
+  // Finish the current APM search before counting requests from the logs-only page.
+  await expect(page.locator('.et-row .et-col-time').first()).toBeVisible()
   signals.apm = false
   state.searches.length = 0
   await page.goto('/')
@@ -628,4 +633,171 @@ test('a viewer inherits the global Explore default, can pin APM and can return t
   await page.keyboard.press('Escape')
   await expect(menu).toBeFocused()
   await expect(picker).toHaveCount(0)
+})
+
+function articleTrace(): TraceResponse {
+  const root = {
+    service_name: 'gateway', service_version: '', span_id: 'span-0', parent_span_id: '',
+    timestamp: '2026-12-29 02:49:06.181000000', http_method: 'DELETE', http_path: '/articles/:id',
+    http_status_code: 403, duration_ns: 5_700_000, status: 'ERROR',
+    attributes: { 'user.id': 'u-002', 'article.id': 'c79a3d9a-8419-4fbb-aca6-89451565150d', 'gateway.route': 'delete_article' },
+    events: [{ timestamp: '2026-12-29 02:49:06.186000000', name: 'log', attributes: {
+      'log.level': 'warn', 'log.message': '[gateway] user=u-002 role=editor tried to delete article=c79a3d9a-8419-4fbb-aca6-89451565150d',
+    } }],
+  }
+  const children = [23, 14, 5200, 1, 28, 17].map((us, i) => ({
+    ...root, span_id: 'child-' + i, parent_span_id: root.span_id,
+    timestamp: '2026-12-29 02:49:06.' + [181005, 181037, 181070, 186285, 186301, 186342][i] + '000',
+    http_method: '', http_path: i === 2 ? 'auth.check' : i === 3 ? '/articles/:id' : '/',
+    http_status_code: 0, duration_ns: us * 1000, status: 'OK',
+    attributes: { policy: 'article editors' }, events: [], children: [],
+  }))
+  return { trace_id: 'trace-0', duration_ns: root.duration_ns, span_count: 7, services: ['gateway'], spans: [{ ...root, children }] }
+}
+
+test('trace inspector connects an error, its event and the longest child without leaving the waterfall', async ({ page }, testInfo) => {
+  const state = await stubExplore(page)
+  state.trace = articleTrace()
+  await page.setViewportSize({ width: 1640, height: 1024 })
+  await page.goto('/?mode=traces')
+  await page.locator('.et-row .et-col-time').first().click()
+  const dialog = page.getByRole('dialog', { name: 'Span details' })
+  await expect(dialog.getByRole('heading', { name: /DELETE.*articles/ })).toBeVisible()
+  await expect(dialog.getByText(/role=editor/)).toBeVisible()
+  await expect(dialog.getByRole('link', { name: 'Full trace' })).toHaveAttribute('href', '/trace/trace-0')
+  await expect(dialog.getByText('Longest child').locator('..')).toContainText('91.2% of trace')
+  await dialog.screenshot({ path: testInfo.outputPath('trace.png'), animations: 'disabled' })
+  await dialog.getByRole('button', { name: 'View event' }).click()
+  await dialog.getByText('Event attributes').click()
+  await expect(dialog.locator('pre')).toContainText('log.level')
+  await dialog.getByRole('button', { name: 'Span details', exact: true }).click()
+  await dialog.getByRole('button', { name: /auth.check/ }).click()
+  await expect(dialog.getByRole('row', { selected: true })).toContainText('auth.check')
+  await expect(dialog.getByText(/% of trace/)).toContainText('91.2%')
+  await dialog.getByRole('button', { name: 'Focus span' }).click()
+  await expect(dialog.getByRole('button', { name: 'Reset zoom' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Reset zoom' }).click()
+  await dialog.getByRole('button', { name: '1 error' }).click()
+  await expect(dialog.getByRole('row', { selected: true })).toContainText('DELETE')
+  await dialog.getByRole('button', { name: 'Collapse all' }).click()
+  const find = dialog.getByRole('searchbox', { name: /Find a span/ })
+  await find.fill('auth.check')
+  await find.press('Enter')
+  await expect(dialog.getByRole('row', { selected: true })).toContainText('auth.check')
+  await find.clear()
+  await dialog.getByRole('button', { name: /Attributes 1/ }).click()
+  await dialog.getByRole('searchbox', { name: 'Search span attributes' }).fill('editors')
+  await expect(dialog.getByText('article editors', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Back to original' }).click()
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
+  await dialog.screenshot({ path: testInfo.outputPath('trace-dark.png'), animations: 'disabled' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await dialog.screenshot({ path: testInfo.outputPath('trace-mobile.png'), animations: 'disabled' })
+  expect(await dialog.locator('.detail-panel-inner').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+})
+
+test('trace inspector loads metrics only on demand and follows the selected service', async ({ page }, testInfo) => {
+  const state = await stubExplore(page)
+  state.trace = articleTrace()
+  state.trace.spans[0]!.children[2]!.service_name = 'auth'
+  state.trace.services.push('auth')
+  state.metrics = Array.from({ length: 30 }, (_, i) => ({
+    bucket: new Date(Date.UTC(2026, 11, 29, 2, 34 + i)).toISOString(),
+    count: 10 + i, error_count: i === 15 ? 4 : 0, avg_duration_ms: 5, p50_ms: 3, p95_ms: 8 + i % 7, p99_ms: 15 + i % 9,
+  }))
+  await page.goto('/?mode=spans')
+  await page.locator('.et-row .et-col-time').first().click()
+  const dialog = page.getByRole('dialog', { name: 'Span details' })
+  await expect(dialog.getByRole('treegrid')).toBeVisible()
+  const calls = () => state.latency.flatMap(q => q.filters?.filter((f: any) => f.field === 'service_name').map((f: any) => f.value) ?? [])
+  expect(calls()).toEqual([])
+  await dialog.getByRole('button', { name: 'Metrics' }).click()
+  await expect(dialog.getByText('735')).toBeVisible()
+  await dialog.getByRole('row', { name: /auth.check/ }).click()
+  await expect.poll(calls).toEqual(['gateway', 'auth'])
+  await expect(dialog.getByText('735')).toBeVisible()
+  await dialog.getByRole('region', { name: 'Service metrics' }).screenshot({ path: testInfo.outputPath('metrics.png') })
+  await dialog.getByRole('button', { name: 'Context' }).click()
+  await expect(dialog.getByRole('heading', { name: 'auth', exact: true })).toBeVisible()
+})
+
+test('trace inspector recovers a failed trace, copies IDs and filters by a complete attribute value', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const state = await stubExplore(page)
+  state.trace = articleTrace()
+  await page.route('**/api/v1/traces/trace-0', route => route.fulfill({ status: 404, json: { error: 'Trace not found' } }), { times: 1 })
+  await page.goto('/?mode=spans')
+  await page.locator('.et-row .et-col-time').first().click()
+  const dialog = page.getByRole('dialog', { name: 'Span details' })
+  await expect(dialog.getByRole('status')).toContainText('waterfall is unavailable')
+  await expect(dialog.getByRole('button', { name: 'Copy span ID' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Retry' }).click()
+  await dialog.getByRole('row', { name: /auth.check/ }).click()
+  await dialog.getByRole('button', { name: 'Copy span ID' }).click()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('child-2')
+  await dialog.getByRole('button', { name: /Attributes 1/ }).click()
+  await dialog.getByRole('button', { name: 'Filter by policy' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect.poll(() => state.searches.at(-1)?.filters).toContainEqual({ field: 'attributes.policy', op: '=', value: 'article editors' })
+})
+
+test('trace inspector reveals off-screen spans on deep links and flags partial traces', async ({ page }) => {
+  const state = await stubExplore(page)
+  const trace = articleTrace()
+  const root = trace.spans[0]!
+  root.parent_span_id = '0000000000000000'
+  root.children = Array.from({ length: 500 }, (_, i) => ({
+    ...root.children[0]!, span_id: 'job-' + i, http_path: '/', span_name: 'process.' + i, status: i === 400 ? 'ERROR' : 'OK',
+  }))
+  root.children[1]!.children = [{ ...root.children[0]!, parent_span_id: 'job-1', span_id: 'nested', span_name: 'nested' }]
+  state.trace = { ...trace, span_count: 502, truncated: true }
+  await page.goto('/?mode=spans&trace=trace-0&span=job-499')
+  const dialog = page.getByRole('dialog', { name: 'Span details' })
+  const current = dialog.getByRole('row', { selected: true })
+  await expect(dialog.getByRole('status')).toContainText('Partial trace')
+  await expect(current).toContainText('process.499')
+  await expect(current).toBeInViewport()
+  expect(await dialog.getByRole('row').count()).toBeLessThan(80)
+  await dialog.getByRole('button', { name: '2 errors' }).click()
+  await expect(current).toContainText('DELETE')
+  await expect(dialog.getByText('Root span')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Collapse all' }).click()
+  await dialog.getByRole('button', { name: '2 errors' }).click()
+  await expect(current).toContainText('process.400')
+  await expect(dialog.getByRole('button', { name: 'Expand all' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Back to original' }).click()
+  await expect(current).toContainText('process.499')
+  await expect(page).toHaveURL(/span=job-499/)
+})
+
+test('trace inspector ignores a late response after switching traces', async ({ page }) => {
+  const state = await stubExplore(page)
+  const next = articleTrace()
+  next.trace_id = 'trace-1'
+  Object.assign(next.spans[0]!, {
+    span_id: 'span-1', http_method: 'GET', http_path: '/health', http_status_code: 200, status: 'OK', children: [], events: [],
+  })
+  state.trace = next
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/v1/traces/trace-0', async route => {
+    await gate
+    await route.fulfill({ json: articleTrace() })
+  })
+  await page.goto('/?mode=spans')
+  const rows = page.locator('.et-row .et-col-time')
+  const dialog = page.getByRole('dialog', { name: 'Span details' })
+  await rows.first().click()
+  await expect(dialog.getByText('Loading waterfall…')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await rows.nth(1).click()
+  await expect(dialog.getByRole('heading', { name: /health/ })).toBeVisible()
+  const late = page.waitForResponse('**/api/v1/traces/trace-0')
+  release()
+  await (await late).finished()
+  await dialog.getByRole('button', { name: /Attributes 3/ }).click()
+  await expect(dialog.getByRole('row', { selected: true })).toContainText('/health')
+  await expect(dialog.getByRole('link', { name: 'Full trace' })).toHaveAttribute('href', '/trace/trace-1')
 })

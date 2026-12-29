@@ -71,6 +71,8 @@ export interface RushEvent {
 }
 
 export interface SpanNode {
+  span_name?: string
+  kind?: string
   span_id: string
   parent_span_id: string
   service_name: string
@@ -93,6 +95,7 @@ export interface SpanEvent {
 }
 
 export interface TraceResponse {
+  truncated?: boolean
   trace_id: string
   spans: SpanNode[]
   span_count: number

@@ -97,6 +97,7 @@ describe('trace waterfall', () => {
   it('labels a span by route, then name, then id', () => {
     expect(spanOperation(span({ span_id: 'a', timestamp: '', http_method: 'GET', http_path: '/x' }))).toBe('GET /x')
     expect(spanOperation(span({ span_id: 'b', timestamp: '', attributes: { name: 'query' } }))).toBe('query')
+    expect(spanOperation(span({ span_id: 'c', timestamp: '', http_path: '/', span_name: 'auth.check' }))).toBe('auth.check')
     expect(spanOperation(span({ span_id: 'abcdef123456', timestamp: '' }))).toBe('abcdef12')
   })
 
