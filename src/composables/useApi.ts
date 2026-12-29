@@ -4,6 +4,7 @@ import type { QualityResponse } from '../lib/telemetryQuality'
 import type { WasteResponse } from '../lib/noiseWaste'
 import type { LogView } from '../lib/logViews'
 import { useTenant } from './useTenant'
+import type { ExploreDefault } from './useFeatures'
 import { encodePathSegment } from '../lib/url'
 import { authenticatedFetch, assertCurrentSession, getSessionGeneration, onSessionChanged } from './authSession'
 import { storageUserId } from './storageScope'
@@ -2144,6 +2145,13 @@ export function useApi() {
     })
   }
 
+  async function setExploreDefault(value: ExploreDefault): Promise<{ explore_default: ExploreDefault }> {
+    return await request('/settings/explore-default', {
+      method: 'PUT',
+      body: JSON.stringify({ value }),
+    })
+  }
+
   async function setExportMaxRows(value: number): Promise<{ export_max_rows: number }> {
     return await request('/settings/export-max-rows', {
       method: 'PUT',
@@ -2461,7 +2469,7 @@ export function useApi() {
     listInvestigationSessions, getInvestigationSession, deleteInvestigationSession, listInvestigationTemplates,
     bubbleUp,
     listMonitors, getMonitor, createMonitor, updateMonitor, deleteMonitor, listMonitorEvents, previewMonitor, forecastSeries, muteMonitor, unmuteMonitor, monitorAutocomplete, monitorSuggest,
-    getRuntimeConfig, setExportMaxRows, getQueryLimits, setQueryLimits, getSreAgentSettings, setSreAgentSettings, getSreAgentModels, getSreAgentOptions, setSreAgentEnabled, setSreAgentTenantAccess, listLlmProviders, createLlmProvider, updateLlmProvider, deleteLlmProvider, discoverLlmModels, listLlmModels, createLlmModel, updateLlmModel, deleteLlmModel, setDeployMarkersEnabled, setRumEnabled, getCloudwatchSetting, setCloudwatchSetting, exportExplore,
+    getRuntimeConfig, setExploreDefault, setExportMaxRows, getQueryLimits, setQueryLimits, getSreAgentSettings, setSreAgentSettings, getSreAgentModels, getSreAgentOptions, setSreAgentEnabled, setSreAgentTenantAccess, listLlmProviders, createLlmProvider, updateLlmProvider, deleteLlmProvider, discoverLlmModels, listLlmModels, createLlmModel, updateLlmModel, deleteLlmModel, setDeployMarkersEnabled, setRumEnabled, getCloudwatchSetting, setCloudwatchSetting, exportExplore,
     listMetricFirewall, previewMetricFirewall, createMetricFirewall, updateMetricFirewall, deleteMetricFirewall,
     previewTraceSampling, traceSamplingOptions, getTraceSamplingDraft, saveTraceSamplingDraft,
   }

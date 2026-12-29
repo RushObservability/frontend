@@ -3,7 +3,7 @@ import { ref, onMounted, onBeforeUnmount, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useApi, type PasswordPolicy, type PasswordPolicySettings, type SessionTimeoutSettings } from '../composables/useApi'
 import { useAuth } from '../composables/useAuth'
-import { useFeatures } from '../composables/useFeatures'
+import { useFeatures, type ExploreDefault } from '../composables/useFeatures'
 import { useTenant } from '../composables/useTenant'
 import { apiBaseUrl } from '../config'
 import type { ApiKey, ApiKeyCreated, ApiKeyRole, ServiceLink, CustomSkill, Group, Tenant, TenantRetention, TenantSignals, GlobalRetention, User, AuthSession, SsoProvider, IdpGroupMapping, SetupToken, NotificationChannel, MetricFirewallRule, MetricFirewallInput, QueryLimitsConfig, QueryWorkloadBudget, QueryWorkloadClass, LlmProvider, LlmProviderInput, LlmProviderKind, LlmModel, LlmModelInput } from '../types'
@@ -252,6 +252,29 @@ function onHashChange() {
 
 watch(() => route.hash, onHashChange)
 
+const exploreDefault = ref<ExploreDefault>('apm')
+const exploreDefaultSaving = ref(false)
+const exploreDefaultError = ref('')
+const exploreDefaultSaved = ref(false)
+
+watch(() => features.value.explore_default, value => {
+  exploreDefault.value = value ?? 'apm'
+}, { immediate: true })
+
+async function saveExploreDefault() {
+  exploreDefaultSaving.value = true
+  exploreDefaultError.value = ''
+  try {
+    const result = await api.setExploreDefault(exploreDefault.value)
+    features.value.explore_default = result.explore_default
+    exploreDefaultSaved.value = true
+  } catch (e) {
+    exploreDefaultError.value = e instanceof Error ? e.message : 'Couldn’t save the Explore default.'
+  } finally {
+    exploreDefaultSaving.value = false
+  }
+}
+
 // ── Data export (max rows) ──
 const exportMaxRows = ref(1000)
 const exportMaxRowsSaving = ref(false)
@@ -378,6 +401,7 @@ async function toggleRum() {
   try {
     const r = await api.setRumEnabled(next)
     features.value.rum = r.enabled
+    if (!r.enabled && exploreDefault.value === 'rum') exploreDefault.value = features.value.explore_default ?? 'apm'
   } catch { /* leave toggle as-is */ } finally {
     rumSaving.value = false
   }
@@ -4220,6 +4244,42 @@ function formatDate(ts: string): string {
       class="section"
       role="tabpanel"
     >
+      <div v-if="isAdmin && features.explore_default" class="set-card">
+        <div class="set-card-head">
+          <h2 class="card-title">Explore</h2>
+          <p class="card-desc">Choose which view opens for everyone across all tenants. Users can choose a different view from their account menu.</p>
+        </div>
+        <div class="set-row">
+          <div class="set-row-text">
+            <label for="explore-default" class="set-row-label">Global Explore default</label>
+            <div v-if="features.explore_default === 'rum' && !rumEnabled" class="set-row-desc">
+              RUM is disabled. Explore opens the first available view until RUM is enabled again.
+            </div>
+          </div>
+          <div class="set-row-control">
+            <select
+              id="explore-default" v-model="exploreDefault" class="form-input"
+              :disabled="exploreDefaultSaving"
+              @change="exploreDefaultError = ''; exploreDefaultSaved = false"
+            >
+              <option value="apm">APM</option>
+              <option value="logs">Logs</option>
+              <option v-if="features.rum" value="rum">RUM</option>
+              <option v-else-if="features.explore_default === 'rum'" value="rum" disabled>RUM (disabled)</option>
+            </select>
+          </div>
+        </div>
+        <div class="set-save-bar">
+          <span v-if="exploreDefaultError" role="alert" class="save-error">{{ exploreDefaultError }}</span>
+          <span v-if="exploreDefaultSaved" role="status" class="save-confirmation">Saved</span>
+          <button
+            class="btn btn-primary"
+            :disabled="exploreDefaultSaving || exploreDefault === features.explore_default || (exploreDefault === 'rum' && !rumEnabled)"
+            @click="saveExploreDefault"
+          >{{ exploreDefaultSaving ? 'Saving…' : 'Save default' }}</button>
+        </div>
+      </div>
+
       <div class="set-card">
         <div class="set-card-head">
           <h2 class="card-title">Data export</h2>

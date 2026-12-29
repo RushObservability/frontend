@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 
 const STORAGE_PREFIX = 'rush:v2:'
+export const EXPLORE_DEFAULT_KEY = 'explore-default'
 const LEGACY_KEYS = new Set<string>()
 const KNOWN_LEGACY_KEYS = [
   'rush-theme',
@@ -47,7 +48,14 @@ export function clearAllScopedStorage(): void {
     const keys: string[] = []
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i)
-      if (key?.startsWith(STORAGE_PREFIX)) keys.push(key)
+      if (!key?.startsWith(STORAGE_PREFIX)) continue
+      // Keep only the non-sensitive Explore choice across sign-ins. Queries,
+      // tenant state and all other session data still get cleared.
+      if (key.endsWith(':user:' + EXPLORE_DEFAULT_KEY) && key.split(':').length === 5) {
+        const value = localStorage.getItem(key)
+        if (value === 'apm' || value === 'logs' || value === 'rum') continue
+      }
+      keys.push(key)
     }
     for (const key of keys) localStorage.removeItem(key)
     for (const key of KNOWN_LEGACY_KEYS) localStorage.removeItem(key)

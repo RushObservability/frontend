@@ -60,7 +60,7 @@ const actions = computed<PaletteAction[]>(() => {
 
   // Explore mode shortcuts
   const exploreModes: { title: string; query: Record<string, string> }[] = [
-    { title: 'Switch to APM mode',    query: {} },
+    { title: 'Switch to APM mode',    query: { mode: 'traces' } },
     { title: 'Switch to Logs mode',   query: { mode: 'logs' } },
     { title: 'Switch to Traces mode', query: { mode: 'traces' } },
   ]

@@ -4,6 +4,7 @@ import { computed, ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useAuth } from './composables/useAuth'
 import { useTenant } from './composables/useTenant'
 import { useFeatures } from './composables/useFeatures'
+import { useExploreDefault } from './composables/useExploreDefault'
 import { useLicense } from './composables/useLicense'
 import { availableAddons, hasAddonEntitlement, integrationNavigationChildren } from './integrations/catalog'
 import { isAddonEnabled } from './composables/useIntegrationEnabled'
@@ -57,6 +58,16 @@ const navigationGroups = computed(() => visibleNavigationGroups({
   hasEntitlement: entitlement => hasAddonEntitlement(hasEntitlement, entitlement),
 }))
 
+const { choices, globalChoice, current, save } = useExploreDefault()
+const defaultSaveFailed = ref(false)
+
+function changeExploreDefault(event: Event) {
+  const select = event.target as HTMLSelectElement
+  defaultSaveFailed.value = !save(select.value)
+  if (defaultSaveFailed.value) select.value = current.value
+}
+
+const userMenuButton = ref<HTMLButtonElement | null>(null)
 const userMenuOpen = ref(false)
 const tenantMenuOpen = ref(false)
 const paletteOpen = ref(false)
@@ -119,6 +130,7 @@ function onVisibilityChange() {
 }
 
 function toggleUserMenu() {
+  defaultSaveFailed.value = false
   userMenuOpen.value = !userMenuOpen.value
   tenantMenuOpen.value = false
 }
@@ -277,17 +289,29 @@ watch(isAuthenticated, async (authed) => {
           <svg v-else viewBox="0 0 16 16" aria-hidden="true"><path d="M11.8 10.8A5.2 5.2 0 0 1 5.2 4.2 5.2 5.2 0 1 0 11.8 10.8Z"/></svg>
         </button>
         <div v-if="appEnv !== 'production'" class="env-badge">{{ appEnv }}</div>
-        <div v-if="isAuthenticated" class="user-menu-wrap">
-          <button class="user-menu-btn" @click="toggleUserMenu" aria-haspopup="menu" :aria-expanded="userMenuOpen" aria-label="Open user menu">
+        <div v-if="isAuthenticated" class="user-menu-wrap" @keydown.esc.stop="userMenuOpen = false; userMenuButton?.focus()">
+          <button ref="userMenuButton" class="user-menu-btn" @click="toggleUserMenu" :aria-expanded="userMenuOpen" aria-label="Open user menu">
             <span class="user-avatar">{{ user?.display_name?.charAt(0)?.toUpperCase() || user?.username?.charAt(0)?.toUpperCase() || '?' }}</span>
             <span class="user-name">{{ user?.display_name || user?.username }}</span>
           </button>
-          <div v-if="userMenuOpen" class="user-dropdown" role="menu" aria-label="User menu">
+          <div v-if="userMenuOpen" class="user-dropdown" role="group" aria-label="User menu">
             <div class="user-dropdown-header">
               <span class="user-dropdown-name">{{ user?.display_name || user?.username }}</span>
               <span class="user-dropdown-role">{{ user?.role }}</span>
             </div>
             <div class="user-dropdown-divider"></div>
+            <template v-if="choices.length > 1">
+              <div class="user-explore-default">
+                <label for="user-explore-default">Default Explore view</label>
+                <select id="user-explore-default" :value="current" aria-describedby="explore-default-hint" @change="changeExploreDefault">
+                  <option value="global">Global ({{ globalChoice.label }})</option>
+                  <option v-for="choice in choices" :key="choice.id" :value="choice.id">{{ choice.label }}</option>
+                </select>
+                <span id="explore-default-hint">Only for you in this browser.</span>
+                <span v-if="defaultSaveFailed" role="alert">Couldn’t save your choice.</span>
+              </div>
+              <div class="user-dropdown-divider"></div>
+            </template>
             <button class="user-dropdown-item" @click="handleLogout">Sign out</button>
           </div>
         </div>
@@ -773,6 +797,28 @@ button {
   height: 1px;
   background: var(--border-subtle);
 }
+
+.user-explore-default {
+  display: grid;
+  gap: 6px;
+  padding: var(--sp-3) var(--sp-4);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.user-explore-default select {
+  min-height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-sm);
+  background: var(--bg-surface);
+  color: inherit;
+  cursor: pointer;
+}
+
+.user-explore-default span { font-size: 11px; font-weight: 400; color: var(--text-secondary); }
+.user-explore-default [role=alert] { color: var(--error); }
 
 .user-dropdown-item {
   display: block;

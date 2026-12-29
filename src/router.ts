@@ -1,6 +1,7 @@
 import { installRouterHealth } from './lib/applicationHealth'
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuth } from './composables/useAuth'
+import { exploreLanding } from './composables/useExploreDefault'
 import { useTenant } from './composables/useTenant'
 import { frontendEdition } from './edition/manifest'
 
@@ -396,6 +397,10 @@ router.beforeEach(async (to) => {
 
   if (to.meta.requiresAdmin && !isAdmin.value) {
     return { name: 'explore' }
+  }
+
+  if (to.name === 'explore' && !to.hash && !Object.keys(to.query).length) {
+    return exploreLanding()
   }
 
   return true

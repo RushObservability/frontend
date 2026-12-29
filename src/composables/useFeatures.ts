@@ -3,8 +3,11 @@ import { useTenant } from './useTenant'
 import { authenticatedFetch, getSessionGeneration, onSessionChanged } from './authSession'
 import { storageUserId } from './storageScope'
 
+export type ExploreDefault = 'apm' | 'logs' | 'rum'
+
 export interface Features {
-  [key: string]: boolean | number
+  [key: string]: boolean | number | ExploreDefault
+  explore_default: ExploreDefault
   sre_agent: boolean
   argocd: boolean
   fluxcd: boolean
@@ -21,14 +24,26 @@ export interface Features {
 const features = ref<Partial<Features>>({})
 const loaded = ref(false)
 const { activeTenant } = useTenant()
+let pending: Promise<void> | null = null
 function resetFeatures(): void {
+  pending = null
   features.value = {}
   loaded.value = false
 }
 onSessionChanged(resetFeatures)
 watch([storageUserId, activeTenant], resetFeatures, { flush: 'sync' })
 
-async function loadFeatures(): Promise<void> {
+// The app shell and the Explore landing route may request the same flags at startup.
+function loadFeatures(): Promise<void> {
+  if (pending) return pending
+  const request = fetchFeatures().finally(() => {
+    if (pending === request) pending = null
+  })
+  pending = request
+  return request
+}
+
+async function fetchFeatures(): Promise<void> {
   const generation = getSessionGeneration()
   const userId = storageUserId.value
   const tenant = activeTenant.value

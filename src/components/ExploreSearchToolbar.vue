@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import { useExploreDefault } from '../composables/useExploreDefault'
+
+const { apmEnabled, rumEnabled } = useExploreDefault()
+
 defineProps<{
-  apmEnabled: boolean
-  /** Adds a RUM mode that opens the RUM event search. */
-  rumEnabled?: boolean
   viewMode: 'spans' | 'logs' | 'rum'
   live: boolean
   shareCopied: boolean
