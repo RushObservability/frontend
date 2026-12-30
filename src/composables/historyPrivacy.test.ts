@@ -18,6 +18,7 @@ const unsafeQueries = [
   { name: 'bare Rush ingest key', query: { search: 'rush_ing_' + 'b'.repeat(64) } },
   { name: 'bare GitHub token', query: { search: 'ghp_' + 'c'.repeat(36) } },
   { name: 'bare GitHub fine-grained token', query: { search: 'github_pat_' + 'd'.repeat(22) + '_' + 'e'.repeat(59) } },
+  { name: 'bare Stripe key', query: { search: 'sk_live_' + 's'.repeat(24) } },
 ]
 
 it.each(['history', 'saved'].flatMap(kind => unsafeQueries.map(({ name, query }) => ({ kind, name, query }))))('scrubs $name from $kind on load and rejects new entries', async ({ kind, query: unsafe }) => {
