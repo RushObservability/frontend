@@ -36,6 +36,11 @@ describe('development file boundary', () => {
 
 describe('release promotion', () => {
   const workflow = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8')
+  it('only accepts reviewed main pushes as release triggers', () => {
+    const triggers = workflow.split('\nconcurrency:')[0]
+    expect(triggers).toContain('branches:\n      - main')
+    expect(triggers).not.toMatch(/^\s*workflow_dispatch:/m)
+  })
   it('dispatches licensed releases with shared org secrets and a target-scoped token', () => {
     const job = workflow.split('  dispatch-licensed-build:')[1]
     expect(job).toContain('needs: build-and-push')
