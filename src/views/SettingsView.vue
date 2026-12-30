@@ -13,6 +13,8 @@ import AlertRoutingRules from '../components/AlertRoutingRules.vue'
 import MaintenanceWindows from '../components/MaintenanceWindows.vue'
 import RegexHelp from '../components/RegexHelp.vue'
 import SettingsNavigation from '../components/SettingsNavigation.vue'
+import TenantRetentionRules from './settings/TenantRetentionRules.vue'
+import RetentionRun from './settings/RetentionRun.vue'
 import LogViewsSettings from './settings/LogViewsSettings.vue'
 import PasswordRequirements from './settings/PasswordRequirements.vue'
 import { characterRules } from './settings/passwordPolicy'
@@ -1509,8 +1511,15 @@ async function toggleTenantSignal(tenantId: string, key: 'logs' | 'apm' | 'metri
 // ── Tenant retention state ──
 const tenantRetentionMap = ref<Record<string, TenantRetention>>({})
 const showRetentionModal = ref(false)
+const editingRules = ref(false)
+const rulesDirty = ref(false)
+const initialRetention = ref('')
+const retentionDefaults = computed(() => [retentionLogs.value, retentionTraces.value, retentionMetrics.value].join(','))
 const retentionEditTenantId = ref('')
 const retentionEditTenantName = ref('')
+const lastRetentionRun = computed(() =>
+  tenants.value.find(t => t.id === retentionEditTenantId.value)?.retention?.last_run
+    ?? tenantRetentionMap.value[retentionEditTenantId.value]?.last_run)
 const retentionMetrics = ref<string>('')
 const retentionTraces = ref<string>('')
 const retentionLogs = ref<string>('')
@@ -1518,7 +1527,7 @@ const retentionSaving = ref(false)
 
 const retentionSaveError = ref<string | null>(null)
 
-function openRetentionModal(tenant: Tenant) {
+function openRetentionModal(tenant: Tenant, showRules = false) {
   retentionEditTenantId.value = tenant.id
   retentionEditTenantName.value = tenant.name
   const existing = tenantRetentionMap.value[tenant.id] ?? tenant.retention
@@ -1529,6 +1538,9 @@ function openRetentionModal(tenant: Tenant) {
   if (!globalRetention.value) {
     loadGlobalRetention()
   }
+  editingRules.value = showRules
+  rulesDirty.value = false
+  initialRetention.value = retentionDefaults.value
   showRetentionModal.value = true
 }
 
@@ -5131,6 +5143,7 @@ function formatDate(ts: string): string {
               Isolate data between teams or customers with separate tenants.
             </p>
           </div>
+          <button class="action-btn" @click="loadTenants">Refresh</button>
           <button class="btn-create" @click="openTenantForm">+ Create Tenant</button>
         </div>
 
@@ -5143,8 +5156,7 @@ function formatDate(ts: string): string {
         <!-- Tenants Table -->
         <div v-if="tenants.length > 0" class="grid-table tenant-grid">
           <div class="grid-head">
-            <div>Name</div>
-            <div>ID</div>
+            <div>Tenant</div>
             <div>Retention</div>
             <div>Query auth</div>
             <div>Ingest auth</div>
@@ -5153,43 +5165,48 @@ function formatDate(ts: string): string {
             <div>Actions</div>
           </div>
           <div v-for="t in tenants" :key="t.id" class="grid-row" :class="{ 'grid-row-dim': !t.enabled }">
-            <div class="grid-cell">
-              <span class="cell-avatar">{{ t.name.charAt(0).toUpperCase() }}</span>
+            <div class="grid-cell tenant-identity">
               <span class="mono fw-600">{{ t.name }}</span>
               <span v-if="t.id === 'default'" class="cell-tag cell-tag-amber">DEFAULT</span>
+              <span v-else class="mono tenant-id text-muted" :title="t.id">{{ t.id }}</span>
             </div>
-            <div class="grid-cell mono text-muted">{{ t.id }}</div>
-            <div class="grid-cell">
-              <span v-if="retentionBadges(t).length === 0" class="text-muted fs-11">global default</span>
-              <span v-else style="display: flex; gap: 4px; flex-wrap: wrap">
-                <span v-for="b in retentionBadges(t)" :key="b" class="cell-tag cell-tag-muted" style="font-size: 10px">{{ b }}</span>
+            <div class="grid-cell tenant-retention">
+              <span v-if="!t.retention?.rule_count && !retentionBadges(t).length" class="text-muted fs-11">global default</span>
+              <span v-else class="cell-tags">
+                <span v-for="b in retentionBadges(t)" :key="b" class="cell-tag cell-tag-muted">{{ b }}</span>
+                <RetentionRun
+                  v-if="t.retention?.rule_count"
+                  :rule-count="t.retention.rule_count"
+                  :run="t.retention.last_run"
+                  @inspect="openRetentionModal(t, true)"
+                />
               </span>
             </div>
-            <div class="grid-cell">
+            <div class="grid-cell tenant-switch" data-label="Query auth">
               <label
                 class="toggle"
                 :title="t.auth_required ? 'Queries require a session or query key' : 'Queries are open without authentication'"
               >
-                <input type="checkbox" :checked="t.auth_required" @change="api.setTenantAuthRequired(t.id, !t.auth_required).then(() => loadTenants())" />
+                <input type="checkbox" :aria-label="`Query auth for ${t.name}`" :checked="t.auth_required" @change="api.setTenantAuthRequired(t.id, !t.auth_required).then(() => loadTenants())" />
                 <span class="toggle-slider"></span>
               </label>
             </div>
-            <div class="grid-cell">
+            <div class="grid-cell tenant-switch" data-label="Ingest auth">
               <label
                 class="toggle"
                 :title="t.ingest_auth_required ? 'Ingest requires a scoped ingest key' : 'Ingest is open without authentication'"
               >
-                <input type="checkbox" :checked="t.ingest_auth_required" @change="api.setTenantIngestAuthRequired(t.id, !t.ingest_auth_required).then(() => loadTenants())" />
+                <input type="checkbox" :aria-label="`Ingest auth for ${t.name}`" :checked="t.ingest_auth_required" @change="api.setTenantIngestAuthRequired(t.id, !t.ingest_auth_required).then(() => loadTenants())" />
                 <span class="toggle-slider"></span>
               </label>
             </div>
-            <div class="grid-cell">
+            <div class="grid-cell tenant-switch" data-label="Enabled">
               <label class="toggle" :title="t.enabled ? 'Enabled' : 'Disabled — ingest and queries blocked'">
-                <input type="checkbox" :checked="t.enabled" @change="toggleTenantEnabled(t.id, !t.enabled)" />
+                <input type="checkbox" :aria-label="`Enabled for ${t.name}`" :checked="t.enabled" @change="toggleTenantEnabled(t.id, !t.enabled)" />
                 <span class="toggle-slider"></span>
               </label>
             </div>
-            <div class="grid-cell">
+            <div class="grid-cell tenant-signals">
               <div class="signal-cell">
                 <label
                   v-for="sig in SIGNAL_DEFS"
@@ -5359,7 +5376,7 @@ function formatDate(ts: string): string {
       <Teleport to="body">
         <Transition name="group-drawer">
           <div v-if="showRetentionModal" class="group-drawer-overlay" @click.self="closeRetentionModal">
-            <div class="group-drawer" role="dialog" aria-label="Retention policy">
+            <div class="group-drawer retention-drawer" role="dialog" aria-label="Retention policy">
               <div class="group-drawer-header">
                 <span class="group-drawer-title">Retention · <span class="mono">{{ retentionEditTenantName }}</span></span>
                 <button class="group-drawer-close" @click="closeRetentionModal" aria-label="Close">
@@ -5368,9 +5385,22 @@ function formatDate(ts: string): string {
                   </svg>
                 </button>
               </div>
-              <div class="group-drawer-body">
+              <RetentionRun :run="lastRetentionRun" />
+              <div class="retention-tabs" role="group" aria-label="Retention settings">
+                <button :aria-pressed="!editingRules" :disabled="rulesDirty" @click="editingRules = false">Defaults</button>
+                <button :aria-pressed="editingRules" :disabled="retentionSaving || initialRetention !== retentionDefaults" @click="editingRules = true">Selective rules</button>
+              </div>
+              <TenantRetentionRules
+                v-if="editingRules"
+                :key="retentionEditTenantId"
+                :tenant-id="retentionEditTenantId"
+                @dirty="rulesDirty = $event"
+                @saved="loadTenants"
+                @close="closeRetentionModal"
+              />
+              <div v-else class="group-drawer-body">
                 <p class="text-secondary fs-11" style="line-height: 1.5; margin: 0 0 var(--sp-2)">
-                  Set per-signal retention for this tenant. Leave a field empty to inherit the global default. Values are capped at the global maximum — anything higher is clamped down to the cap on save.
+                  Leave a field empty to use the global limit. To expire specific services, URLs or metrics sooner, save your defaults first and open Selective rules.
                 </p>
 
                 <div class="form-group-inline">
@@ -5424,7 +5454,7 @@ function formatDate(ts: string): string {
 
                 <div v-if="retentionSaveError" style="margin-top: 10px; font-size: 12px; color: var(--error)">{{ retentionSaveError }}</div>
               </div>
-              <div class="group-drawer-footer">
+              <div v-if="!editingRules" class="group-drawer-footer">
                 <button class="btn btn-secondary" @click="closeRetentionModal">Cancel</button>
                 <button class="btn btn-primary" @click="saveRetention" :disabled="retentionSaving">
                   {{ retentionSaving ? 'Saving…' : 'Save' }}

@@ -1,4 +1,5 @@
 import type { Filter, LogRecord } from '../types'
+import { parseSearchComparison } from './searchComparison'
 import { logColumnValue, type LogViewColumn } from './logViews'
 
 export function searchTokens(text: string): { token: string; start: number; end: number }[] {
@@ -37,6 +38,25 @@ export function filterValue(value: string): string | number {
   }
   const number = Number(value)
   return Number.isNaN(number) ? value : number
+}
+
+export function searchParts(raw: string, extended = false) {
+  return searchTokens(raw.trim()).map(({ token }) => ({
+    token, comparison: token.startsWith('"') ? null : parseSearchComparison(token, extended),
+  }))
+}
+
+export function parseExploreSearch(raw: string) {
+  const filters: Filter[] = []
+  const words: string[] = []
+  for (const { token, comparison } of searchParts(raw)) {
+    if (comparison?.value) {
+      filters.push({ field: comparison.field, op: comparison.operator, value: filterValue(comparison.value) })
+    } else {
+      words.push(token)
+    }
+  }
+  return { filters, search: words.join(' ') }
 }
 
 export function logSearchFields(columns: LogViewColumn[], filters: Filter[], rows: LogRecord[]): string[] {

@@ -145,6 +145,313 @@ test('Tenants loads retention and drop counts together after a plain list', asyn
   expect(calls.filter(path => path !== '/api/v1/tenants')).toEqual(['/api/v1/tenants?include_details=true'])
 })
 
+test('tenant rule badges open cleanup details and keep results out of the directory', async ({ page }) => {
+  await stubSettingsApi(page, 'admin')
+  const time = Date.parse('2026-12-30T09:30:00Z') / 1000
+  const run = { finished_at: time, success: true, dry_run: false, events_deleted: 42 }
+  const tenant = (name: string, last_run?: object) => ({
+    id: name, name, retention: { last_run, rule_count: name === 'reports' ? 2 : 1 }, enabled: true, dropped: {},
+    signals: { logs: true, apm: true, metrics: true, profiles: true, rum: true },
+  })
+  let refresh = false
+  await page.route('**/api/v1/tenants?include_details=true', route => route.fulfill({ json: { tenants: [
+    tenant('shop', { ...run, events_deleted: refresh ? 0 : 42 }),
+    tenant('reports', { ...run, success: false, events_deleted: null }),
+    tenant('sandbox', { ...run, dry_run: true, events_deleted: 0 }),
+    { ...tenant('new-tenant'), id: 'bb5a9f3a-13a9-4bb4-ad04-4e7fb5d32cc2' },
+  ] } }))
+  await page.route('**/api/v1/tenants/*/retention-rules', route => route.fulfill({ json: {
+    rules: [{ signal: 'logs', field: 'service_name', op: 'eq', value: 'gateway', retain_days: 1 }],
+    keep_only: [], enabled: true, dry_run: false, limits: { logs: 30, traces: 30, metrics: 30 },
+  } }))
+  await openSettings(page, '#tenants')
+  const panel = page.locator('#panel-tenants')
+  const row = (name: string) => panel.locator('.grid-row').filter({ hasText: name })
+  const badge = (name: string) => row(name).getByRole('button', { name: /^\d+ rules?$/i })
+  const drawer = page.getByRole('dialog', { name: 'Retention policy' })
+  const close = async () => {
+    await drawer.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(drawer).toBeHidden()
+  }
+  await expect(badge('shop')).toHaveText(/1 rule/i)
+  await expect(badge('shop')).toHaveAccessibleDescription(/Succeeded/)
+  await expect(badge('shop')).toHaveClass(/success/)
+  await expect(badge('reports')).toHaveText(/2 rules/i)
+  await expect(badge('reports')).toHaveClass(/failed/)
+  await expect(badge('sandbox')).not.toHaveClass(/success|failed/)
+  await expect(badge('new-tenant')).not.toHaveClass(/success|failed/)
+  await expect(panel.locator('.tenant-grid')).not.toContainText(/Succeeded|Failed|Dry run|events deleted|count unavailable/)
+  await expect(panel.locator('.tenant-grid time')).toHaveCount(0)
+  await badge('shop').press('Enter')
+  await expect(drawer.getByRole('button', { name: 'Selective rules' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(drawer.getByRole('textbox')).toHaveValue('service_name="gateway"')
+  await expect(drawer).toContainText('Succeeded')
+  await expect(drawer).toContainText('≈42 events deleted')
+  await expect(drawer.locator('time')).toHaveAttribute('datetime', new Date(time * 1000).toISOString())
+  await close()
+  await badge('reports').click()
+  await expect(drawer).toContainText('Failed')
+  await expect(drawer).toContainText('Deletion count unavailable')
+  await close()
+  await badge('sandbox').click()
+  await expect(drawer).toContainText('Dry run')
+  await expect(drawer).toContainText('No data deleted')
+  await close()
+  await badge('new-tenant').click()
+  await expect(drawer).toContainText('No cleanup result available')
+  await close()
+  const identity = row('new-tenant').locator('.tenant-identity')
+  await expect(identity).toBeVisible()
+  expect(await identity.evaluate(cell => cell.scrollWidth <= cell.clientWidth)).toBe(true)
+  refresh = true
+  await panel.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await page.setViewportSize({ width: 390, height: 750 })
+  await expect(identity).toBeVisible()
+  expect(await identity.evaluate(cell => cell.scrollWidth <= cell.clientWidth)).toBe(true)
+  await badge('shop').click()
+  await expect(drawer.getByText('Last cleanup', { exact: true })).toBeVisible()
+  await expect(drawer.getByText('0 events deleted')).toBeVisible()
+  await expect(drawer.locator('time')).toBeVisible()
+})
+
+test('Selective rules review, save and clear a tenant policy separately from defaults', async ({ page }) => {
+  await stubSettingsApi(page, 'admin')
+  let rules: unknown[] = []
+  let writes = 0
+  const policy = { enabled: true, dry_run: false, limits: { logs: 365, traces: 30, metrics: 90 } }
+  await page.route('**/api/v1/tenants?include_details=true', route => route.fulfill({ json: { tenants: [{
+    id: 'shop-id', name: 'shop', enabled: true, retention: { rule_count: rules.length },
+    signals: { logs: true, apm: true, metrics: true, rum: true, profiles: true },
+  }] } }))
+  await page.route('**/api/v1/tenants/shop-id/retention-rules', route => {
+    if (route.request().method() === 'PUT') {
+      writes++
+      if (writes === 1) return route.fulfill({ status: 400, body: 'Invalid rule' })
+      rules = route.request().postDataJSON().rules
+    }
+    return route.fulfill({ json: { ...policy, rules } })
+  })
+  await openSettings(page, '#tenants')
+  const drawer = page.getByRole('dialog', { name: 'Retention policy' })
+  const button = (name: string) => drawer.getByRole('button', { name, exact: true })
+  const open = async () => {
+    await page.locator('#panel-tenants').getByRole('button', { name: 'Retention', exact: true }).click()
+    await button('Selective rules').click()
+  }
+  await open()
+  const row = (name: string) => drawer.getByRole('group', { name, exact: true })
+  const selectMode = (signal: string, name: string) => row(signal).getByRole('radio', { name, exact: true }).check()
+  await expect(drawer.getByRole('radio', { name: 'Default', checked: true })).toHaveCount(3)
+  await selectMode('Logs', 'Drop')
+  await row('Logs').getByRole('textbox').fill('service_name!="payments" garbage')
+  await button('Review changes').click()
+  await expect(drawer.getByRole('alert')).toContainText('field comparisons')
+  expect(writes).toBe(0)
+  await row('Logs').getByRole('textbox').fill('service_name!="payments"')
+  await row('Logs').getByLabel('After (days)').fill('90')
+  await selectMode('APM', 'Drop')
+  await row('APM').getByRole('textbox').fill('url~"/health"')
+  await row('APM').getByLabel('After (days)').fill('31')
+  await expect(row('APM').getByRole('alert')).toContainText('30 days')
+  await row('APM').getByLabel('After (days)').fill('7')
+  await selectMode('Metrics', 'Drop')
+  await row('Metrics').getByRole('textbox').fill('metric_name=~"^node_.*"')
+  await button('Review changes').click()
+  await expect(drawer.getByRole('listitem')).toHaveCount(3)
+  await expect(drawer).toContainText('permanently deletes')
+  expect(writes).toBe(0)
+  await button('Save rules').click()
+  await expect(drawer.getByRole('alert')).toBeVisible()
+  await expect(row('Logs').getByRole('textbox')).toHaveValue('service_name!="payments"')
+  await button('Review changes').click()
+  await button('Save rules').click()
+  await expect(drawer).toBeHidden()
+  expect(rules).toEqual([
+    { signal: 'logs', field: 'service_name', op: 'neq', value: 'payments', retain_days: 90 },
+    { signal: 'traces', field: 'url', op: 'contains', value: '/health', retain_days: 7 },
+    { signal: 'metrics', field: 'metric_name', op: 'regex', value: '^node_.*', retain_days: 28 },
+  ])
+  await expect(page.locator('#panel-tenants')).toContainText('3 rules')
+  await page.setViewportSize({ width: 390, height: 760 })
+  await open()
+  await expect(row('Metrics').getByRole('textbox')).toHaveValue('metric_name=~"^node_.*"')
+  expect(await drawer.locator('form .body').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  for (const signal of ['Metrics', 'APM', 'Logs']) await selectMode(signal, 'Default')
+  await button('Review changes').click()
+  await expect(drawer).toContainText('Remove all rules?')
+  await button('Save rules').click()
+  await expect(drawer).toBeHidden()
+  expect(rules).toEqual([])
+})
+
+test('Keep combines exceptions and makes all-ages deletion explicit', async ({ page }) => {
+  await stubSettingsApi(page, 'admin')
+  let saved: unknown[] = []
+  await page.route('**/api/v1/tenants?include_details=true', route => route.fulfill({ json: { tenants: [{
+    id: 'shop-id', name: 'shop', enabled: true, retention: { rule_count: saved.length },
+    signals: { logs: true, apm: true, metrics: true, rum: true, profiles: true },
+  }] } }))
+  await page.route('**/api/v1/tenants/shop-id/retention-rules', route => {
+    if (route.request().method() === 'PUT') saved = route.request().postDataJSON().keep_only
+    return route.fulfill({ json: { rules: [], keep_only: saved, enabled: true, dry_run: false, limits: { logs: 365, traces: 365, metrics: 90 } } })
+  })
+  await openSettings(page, '#tenants')
+  const drawer = page.getByRole('dialog', { name: 'Retention policy' })
+  const button = (name: string) => drawer.getByRole('button', { name, exact: true })
+  const open = async () => {
+    await page.locator('#panel-tenants').getByRole('button', { name: 'Retention', exact: true }).click()
+    await button('Selective rules').click()
+  }
+  await open()
+  const logs = drawer.getByRole('group', { name: 'Logs', exact: true })
+  await logs.getByRole('radio', { name: 'Keep' }).check()
+  await drawer.getByRole('textbox').fill('service_name=payments level=ERROR')
+  await button('+ Add alternative').click()
+  await drawer.getByRole('textbox').last().fill('service_name=billing')
+  await expect(drawer.getByLabel('After (days)')).toHaveValue('90')
+  await button('Review changes').click()
+  await expect(drawer).toContainText('Delete all other logs after 90 days')
+  await expect(button('Save rules')).toBeEnabled()
+  await button('Back to rules').click()
+  await drawer.getByLabel('Delete everything else').selectOption({ label: 'At next cleanup · any age' })
+  await button('Review changes').click()
+  await expect(drawer).toContainText('regardless of age')
+  await expect(button('Save rules')).toBeDisabled()
+  expect(saved).toEqual([])
+  await drawer.getByRole('checkbox').check()
+  await button('Save rules').click()
+  await expect(drawer).toBeHidden()
+  expect(saved).toEqual([{ signal: 'logs', matches: [
+    { field: 'service_name', op: 'eq', value: 'payments', and: [{ field: 'explore', key: 'level', op: 'eq', value: 'ERROR' }] },
+    { field: 'service_name', op: 'eq', value: 'billing' },
+  ], delete_others_after_days: 0 }])
+  await page.setViewportSize({ width: 390, height: 760 })
+  await open()
+  await expect(drawer.getByRole('textbox').last()).toHaveValue('service_name="billing"')
+  await expect(button('Review changes')).toBeDisabled()
+  expect(await drawer.locator('form .body').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await logs.getByRole('radio', { name: 'Drop' }).check()
+  await expect(logs.getByRole('radio', { name: 'Keep' })).not.toBeChecked()
+  await expect(logs.getByLabel('Delete everything else')).toHaveCount(0)
+  await logs.getByRole('textbox').fill('level=debug')
+  await button('Review changes').click()
+  await expect(drawer).toContainText('Replace existing rules with Drop rules')
+  await expect(drawer).not.toContainText('billing')
+  await expect(drawer.getByRole('checkbox')).toHaveCount(0)
+  await button('Back to rules').click()
+  await logs.getByRole('radio', { name: 'Keep' }).check()
+  await expect(logs.getByRole('textbox').last()).toHaveValue('service_name="billing"')
+  await expect(button('Review changes')).toBeDisabled()
+  await logs.getByRole('radio', { name: 'Default' }).check()
+  await button('Review changes').click()
+  await button('Save rules').click()
+  await expect(drawer).toBeHidden()
+  expect(saved).toEqual([])
+})
+
+test('Retention discovers metadata for the edited tenant and accepts an unsampled key', async ({ page }) => {
+  await stubSettingsApi(page, 'admin')
+  let saved = { rules: [], keep_only: [] }
+  await page.route('**/api/v1/tenants?include_details=true', route => route.fulfill({ json: { tenants: [{
+    id: 'shop-id', name: 'shop', enabled: true, retention: {},
+    signals: { logs: true, apm: true, metrics: true, rum: true, profiles: true },
+  }] } }))
+  await page.route('**/api/v1/tenants/shop-id/retention-rules', route => {
+    if (route.request().method() === 'PUT') saved = route.request().postDataJSON()
+    return route.fulfill({ json: { ...saved, enabled: true, dry_run: false, limits: { logs: 365, traces: 365, metrics: 90 } } })
+  })
+  await page.route('**/api/v1/tenants/shop-id/retention-metadata?*', route => {
+    const params = new URL(route.request().url()).searchParams
+    if (params.get('signal') === 'traces') return route.fulfill({ json: ['http.route'] })
+    expect(params.get('signal')).toBe('logs')
+    if (params.get('field') === 'service_name') {
+      return route.fulfill({ json: params.get('prefix') === 'pay' ? ['payments'] : ['checkout api'] })
+    }
+    if (params.has('key')) {
+      expect(params.get('key')).toBe('kubernetes.deployment')
+      return route.fulfill({ json: ['gateway', 'payments'] })
+    }
+    return route.fulfill({ json: ['kubernetes.deployment', 'k8s.namespace.name'] })
+  })
+  await openSettings(page, '#tenants')
+  const drawer = page.getByRole('dialog', { name: 'Retention policy' })
+  const click = (name: string) => drawer.getByRole('button', { name, exact: true }).click()
+  await page.locator('#panel-tenants').getByRole('button', { name: 'Retention', exact: true }).click()
+  await click('Selective rules')
+  const logs = drawer.getByRole('group', { name: 'Logs', exact: true })
+  await logs.getByRole('radio', { name: 'Keep' }).check()
+  const search = logs.getByRole('textbox')
+  await search.fill('serv')
+  await logs.getByRole('option', { name: 'service_name', exact: true }).click()
+  await logs.getByRole('option', { name: 'service_name=', exact: true }).click()
+  await expect(logs.getByRole('option', { name: 'checkout api' })).toBeVisible()
+  await search.pressSequentially('pay')
+  await logs.getByRole('option', { name: 'payments', exact: true }).click()
+  await expect(search).toHaveValue('service_name="payments" ')
+  await search.fill('deployment')
+  await logs.getByRole('option', { name: 'kubernetes.deployment', exact: true }).click()
+  await logs.getByRole('option', { name: 'kubernetes.deployment=', exact: true }).click()
+  await expect(logs.getByRole('option', { name: 'payments' })).toBeVisible()
+  await search.press('ArrowDown')
+  await search.press('Enter')
+  await expect(search).toHaveValue('kubernetes.deployment="payments" ')
+  await search.pressSequentially('service_name=')
+  await logs.getByRole('option', { name: 'checkout api' }).click()
+  const apm = drawer.getByRole('group', { name: 'APM', exact: true })
+  await apm.getByRole('radio', { name: 'Drop' }).check()
+  await apm.getByRole('textbox').fill('http.r')
+  await expect(apm.getByRole('option', { name: 'http.route' })).toBeVisible()
+  await apm.getByRole('textbox').fill('k8s.deployment.name=~"^gateway-" duration_ns>=1000')
+  await click('Review changes')
+  await expect(drawer).toContainText('kubernetes.deployment="payments" service_name="checkout api"')
+  await expect(drawer).toContainText('k8s.deployment.name=~"^gateway-"')
+  await expect(drawer).toContainText('Metadata key not seen')
+  await click('Save rules')
+  await expect(drawer).toBeHidden()
+  expect(saved).toEqual({
+    rules: [{ signal: 'traces', field: 'metadata', key: 'k8s.deployment.name', op: 'regex', value: '^gateway-', retain_days: 28,
+      and: [{ field: 'explore', key: 'duration_ns', op: 'gte', value: '1000' }] }],
+    keep_only: [{ signal: 'logs', matches: [{ field: 'metadata', key: 'kubernetes.deployment', op: 'eq', value: 'payments',
+      and: [{ field: 'service_name', op: 'eq', value: 'checkout api' }] }], delete_others_after_days: 90 }],
+  })
+})
+
+test('an existing mixed policy requires an explicit choice for the affected signal', async ({ page }) => {
+  await stubSettingsApi(page, 'admin')
+  const rules = [{ signal: 'logs', field: 'service_name', op: 'eq', value: 'gateway', retain_days: 7 }]
+  const keep_only = [{ signal: 'logs', matches: [{ field: 'service_name', op: 'eq', value: 'payments' }], delete_others_after_days: 90 }]
+  let saved: unknown
+  await page.route('**/api/v1/tenants?include_details=true', route => route.fulfill({ json: { tenants: [{
+    id: 'shop-id', name: 'shop', enabled: true, retention: { rule_count: 2 },
+    signals: { logs: true, apm: true, metrics: true, rum: true, profiles: true },
+  }] } }))
+  await page.route('**/api/v1/tenants/shop-id/retention-rules', route => {
+    if (route.request().method() === 'PUT') saved = route.request().postDataJSON()
+    return route.fulfill({ json: { rules, keep_only, enabled: true, dry_run: false, limits: { logs: 365, traces: 365, metrics: 90 } } })
+  })
+  await openSettings(page, '#tenants')
+  await page.locator('#panel-tenants').getByRole('button', { name: 'Retention', exact: true }).click()
+  const drawer = page.getByRole('dialog', { name: 'Retention policy' })
+  await drawer.getByRole('button', { name: 'Selective rules' }).click()
+  const logs = drawer.getByRole('group', { name: 'Logs', exact: true })
+  await expect(logs).toContainText('both Keep and Drop')
+  await expect(logs).toContainText('payments')
+  await expect(logs).toContainText('gateway')
+  const review = drawer.getByRole('button', { name: 'Review changes' })
+  await expect(review).toBeDisabled()
+  await logs.getByRole('radio', { name: 'Drop' }).check()
+  await expect(logs.getByRole('textbox')).toHaveValue('service_name="gateway"')
+  await expect(drawer).toContainText('Each day is 24 hours from the event time')
+  await logs.getByLabel('After (days)').fill('1')
+  await review.click()
+  await expect(drawer).toContainText('Drop matches after 24 hours')
+  await expect(drawer).not.toContainText('payments')
+  expect(saved).toBeUndefined()
+  await drawer.getByRole('button', { name: 'Save rules' }).click()
+  await expect(drawer).toBeHidden()
+  expect(saved).toEqual({ rules: [{ ...rules[0], retain_days: 1 }], keep_only: [] })
+})
+
 test('older servers request signal details only for disabled or missing flags', async ({ page }) => {
   await stubSettingsApi(page, 'admin')
   const signals = { logs: true, apm: true, metrics: true, rum: true, profiles: true }
