@@ -5,6 +5,7 @@ describe('query URL privacy', () => {
   it.each([
     { q: 'password=fixture-value' },
     { q: 'Authorization: Bearer fixture-value' },
+    { q: 'sk_live_' + 's'.repeat(24) },
     { q: 'http_requests_total{api_key="fixture-value"}' },
     { filters: JSON.stringify([{ field: 'attributes.password', op: '=', value: 'fixture-value' }]) },
     { alert_scope: JSON.stringify({ query: { search: 'token=fixture-value' } }) },
