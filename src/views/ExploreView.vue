@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, shallowRef, triggerRef, computed, onMounted, watch, nextTick, onUnmounted } from 'vue'
-import { parseSearchComparison } from '../lib/searchComparison'
+import ExploreSearchBox from '../components/ExploreSearchBox.vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import { apiAvailability } from '../composables/apiAvailability'
@@ -24,7 +24,7 @@ import LogInspector from '../components/LogInspector.vue'
 import { isJsonStr, prettyJson, jsonTokens, type LogEntry } from '../lib/logMessage'
 import { useModalFocus } from '../composables/useModalFocus'
 import LogColumnsEditor from '../components/LogColumnsEditor.vue'
-import { searchTokens, searchTokenAt, completionPrefix, filterValue, logSearchFields, localLogSuggestions } from '../lib/logAutocomplete'
+import { parseExploreSearch, filterValue, logSearchFields, localLogSuggestions } from '../lib/logAutocomplete'
 import { DEFAULT_LOG_COLUMNS, logColumnValue, logViewFilters, logViewKey, logViewScope, validateLogColumns, type LogView, type LogViewColumn } from '../lib/logViews'
 import { useAuth } from '../composables/useAuth'
 import TraceWaterfall from '../components/TraceWaterfall.vue'
@@ -1150,33 +1150,7 @@ function applyExploreSummaryResponse(response: ExploreSearchResponse, isLogs: bo
 
 }
 
-const parsedSearch = computed(() => {
-  const input = searchInput.value.trim()
-  const newFilters: Filter[] = []
-  const textParts: string[] = []
-
-  for (const { token: word } of searchTokens(input)) {
-    if (word.startsWith('"')) {
-      textParts.push(word)
-    } else {
-      // Check if it's a filter expression (key=value, key!=value, etc.)
-      // But only if it's NOT an OR/AND keyword
-      if (word.toUpperCase() === 'OR' || word.toUpperCase() === 'AND') {
-        textParts.push(word)
-      } else {
-        const match = word.match(/^([^=!<>]+)(!=|>=|<=|=|>|<)(.+)$/)
-        if (match) {
-          const field = match[1] ?? ''
-          const op = match[2] ?? '='
-          newFilters.push({ field, op, value: filterValue(match[3] ?? '') })
-        } else {
-          textParts.push(word)
-        }
-      }
-    }
-  }
-  return { filters: newFilters, search: textParts.join(' ') }
-})
+const parsedSearch = computed(() => parseExploreSearch(searchInput.value))
 
 // The save control follows edits without submitting the search or changing the results.
 const draftFilters = computed(() => {
@@ -1427,9 +1401,6 @@ watch([() => viewMode.value, () => results.value.length], () => {
 onUnmounted(() => {
   searchReady = false
   logViewLoadGeneration++
-  acGeneration++
-  if (acDebounce) clearTimeout(acDebounce)
-  if (acBlurTimer) clearTimeout(acBlurTimer)
   const searchController = activeSearchController
   activeSearchController = null
   searchController?.abort()
@@ -3178,153 +3149,26 @@ const KNOWN_FIELDS = [
   'attributes.gateway.route', 'attributes.email.status', 'attributes.email.provider',
 ]
 
-const OPERATORS = ['=', '!=', '>=', '<=', '>', '<']
 const autocompleteFields = computed(() => viewMode.value === 'logs'
   ? logSearchFields(logColumns.value, selectedLogView.value?.filters ?? [], otelLogs.value)
   : KNOWN_FIELDS)
 
-const acItems = ref<{ label: string; insert: string; kind: 'field' | 'op' | 'value' }[]>([])
-const acIndex = ref(0)
-const acVisible = ref(false)
-const searchInputEl = ref<HTMLInputElement | null>(null)
-let acDebounce: ReturnType<typeof setTimeout> | null = null
-let acBlurTimer: ReturnType<typeof setTimeout> | null = null
-let acGeneration = 0
+const searchInputEl = ref<InstanceType<typeof ExploreSearchBox> | null>(null)
 
-function getCurrentToken(): { token: string; start: number; end: number } {
-  const el = searchInputEl.value
-  if (!el) return { token: '', start: 0, end: 0 }
-  return searchTokenAt(searchInput.value, el.selectionStart ?? searchInput.value.length)
+function localSearchValues(field: string, prefix: string) {
+  if (viewMode.value !== 'logs' || logViewsLoading.value || logViewUnavailable.value) return []
+  return localLogSuggestions(otelLogs.value, field, prefix)
 }
 
-function onSearchInput() {
-  acGeneration++
-  if (acBlurTimer) clearTimeout(acBlurTimer)
-  acVisible.value = false
-  if (acDebounce) clearTimeout(acDebounce)
-  acDebounce = setTimeout(() => updateAutocomplete(), 120)
-}
-
-async function updateAutocomplete() {
-  const generation = acGeneration
-  const scope = `${activeTenant.value}:${viewMode.value}:${selectedLogViewId.value}`
-  const text = searchInput.value
-  const cursor = searchInputEl.value?.selectionStart
-  const current = () => generation === acGeneration && text === searchInput.value && cursor === searchInputEl.value?.selectionStart && scope === `${activeTenant.value}:${viewMode.value}:${selectedLogViewId.value}`
-  const { token } = getCurrentToken()
-  if (!token) {
-    acVisible.value = false
-    return
-  }
-
-  // Check if token has an operator — means we're completing a value
-  const opMatch = parseSearchComparison(token)
-  if (opMatch) {
-    const { field, operator } = opMatch
-    const prefix = completionPrefix(opMatch.value)
-    const isLogs = viewMode.value === 'logs'
-    if (isLogs && (logViewsLoading.value || logViewUnavailable.value)) return
-    const local = isLogs ? localLogSuggestions(otelLogs.value, field, prefix) : []
-    const showValues = (values: string[]) => {
-      if (!current()) return
-      acItems.value = [...new Set(values)].slice(0, 12).map(v => ({
-        label: v,
-        insert: `${field}${operator}${JSON.stringify(v)}`,
-        kind: 'value' as const,
-      }))
-      acIndex.value = 0
-      acVisible.value = acItems.value.length > 0
-    }
-    showValues(local)
-    try {
-      const vals = isLogs
-        ? await api.suggestLogValues({ field, prefix, time_range: timeRange.value, filters: selectedLogView.value?.filters ?? [] })
-        : await api.suggestValues(field, prefix)
-      showValues([...local, ...vals])
-    } catch {
-      showValues(local)
-    }
-    return
-  }
-
-  // Check if token ends with a field name followed by nothing (suggest operators)
-  const exactField = autocompleteFields.value.find(f => f === token)
-  if (exactField) {
-    acItems.value = OPERATORS.map(op => ({
-      label: `${exactField}${op}`,
-      insert: `${exactField}${op}`,
-      kind: 'op' as const,
-    }))
-    acIndex.value = 0
-    acVisible.value = true
-    return
-  }
-
-  // Suggest matching field names
-  const lower = token.toLowerCase()
-  const matches = autocompleteFields.value.filter(f => f.toLowerCase().includes(lower))
-  if (matches.length) {
-    acItems.value = matches.slice(0, 12).map(f => ({
-      label: f,
-      insert: f,
-      kind: 'field' as const,
-    }))
-    acIndex.value = 0
-    acVisible.value = true
-  } else {
-    acVisible.value = false
-  }
-}
-
-function acSelect(item: typeof acItems.value[0]) {
-  acGeneration++
-  if (acBlurTimer) clearTimeout(acBlurTimer)
-  if (acDebounce) clearTimeout(acDebounce)
-  const { start, end } = getCurrentToken()
-  const before = searchInput.value.slice(0, start)
-  const after = searchInput.value.slice(end)
-  const needsSpace = item.kind === 'value' && !/^\s/.test(after)
-  searchInput.value = before + item.insert + (needsSpace ? ' ' : '') + after
-  acVisible.value = false
-  nextTick(() => {
-    const newPos = before.length + item.insert.length + (needsSpace ? 1 : 0)
-    searchInputEl.value?.setSelectionRange(newPos, newPos)
-    searchInputEl.value?.focus()
-  })
-}
-
-function onSearchKeydown(e: KeyboardEvent) {
-  if (!acVisible.value) {
-    if (e.key === 'Enter') search()
-    return
-  }
-  if (e.key === 'ArrowDown') {
-    e.preventDefault()
-    acIndex.value = Math.min(acIndex.value + 1, acItems.value.length - 1)
-  } else if (e.key === 'ArrowUp') {
-    e.preventDefault()
-    acIndex.value = Math.max(acIndex.value - 1, 0)
-  } else if (e.key === 'Enter' || e.key === 'Tab') {
-    e.preventDefault()
-    if (acItems.value[acIndex.value]) acSelect(acItems.value[acIndex.value]!)
-  } else if (e.key === 'Escape') {
-    acGeneration++
-    if (acDebounce) clearTimeout(acDebounce)
-    acVisible.value = false
-  }
-}
-
-function onSearchBlur() {
-  acGeneration++
-  if (acDebounce) clearTimeout(acDebounce)
-  // Delay so click on suggestion can fire first
-  acBlurTimer = setTimeout(() => { acVisible.value = false }, 150)
+async function suggestSearchValues(field: string, prefix: string) {
+  if (viewMode.value !== 'logs') return api.suggestValues(field, prefix)
+  if (logViewsLoading.value || logViewUnavailable.value) return []
+  return api.suggestLogValues({ field, prefix, time_range: timeRange.value, filters: selectedLogView.value?.filters ?? [] })
 }
 
 // ═══ Natural language query mode ═══
 function enterNlMode() {
   nlMode.value = true
-  acVisible.value = false
   nextTick(() => nlInputEl.value?.focus())
 }
 
@@ -4093,30 +3937,25 @@ watch([() => route.query.mode, () => route.query.log_view], ([mode, id]) => {
       </form>
 
       <!-- Search bar -->
-      <div class="search-bar" :class="{ 'nl-mode': nlMode }">
-        <span class="search-prompt mono">{{ nlMode ? '✦' : '$' }}</span>
-        <input
-          v-if="!nlMode"
-          ref="searchInputEl"
-          v-model="searchInput"
-          class="search-input"
-          aria-label="Search traces and logs"
-          :placeholder="viewMode === 'logs' && selectedLogView ? `Search within ${selectedLogView.name}…` : 'service_name=notifications event · filters + free text search'"
-          @input="onSearchInput"
-          @keydown="onSearchKeydown"
-          @blur="onSearchBlur"
-          @focus="onSearchInput"
-        />
-        <input
-          v-else
-          ref="nlInputEl"
-          v-model="nlInput"
-          class="search-input nl-search-input"
-          aria-label="Natural language search"
-          placeholder="logs from payment service with errors in production…"
-          @input="onNlInput"
-          @keydown="onNlKeydown"
-        />
+      <ExploreSearchBox
+        ref="searchInputEl" v-model="searchInput" :class="{ 'nl-mode': nlMode }"
+        :scope="JSON.stringify([activeTenant, viewMode, selectedLogViewId, nlMode])"
+        :fields="autocompleteFields" :local-values="localSearchValues" :suggest-values="suggestSearchValues"
+        label="Search traces and logs" :prompt="nlMode ? '✦' : '$'"
+        :placeholder="viewMode === 'logs' && selectedLogView ? `Search within ${selectedLogView.name}…` : 'service_name=notifications event · filters + free text search'"
+        @run="search()"
+      >
+        <template v-if="nlMode" #input>
+          <input
+            ref="nlInputEl"
+            v-model="nlInput"
+            class="search-input nl-search-input"
+            aria-label="Natural language search"
+            placeholder="logs from payment service with errors in production…"
+            @input="onNlInput"
+            @keydown="onNlKeydown"
+          />
+        </template>
         <button
           v-if="!isGuest && nlMode && !nlLoading && nlInput.trim() && nlConfidence < 0.65"
           class="nl-ai-btn"
@@ -4127,21 +3966,7 @@ watch([() => route.query.mode, () => route.query.log_view], ([mode, id]) => {
         <button v-if="nlMode" class="search-btn" @click="applyNlQuery" :disabled="!nlChips.length && !nlSearch">Apply</button>
         <button v-if="!nlMode" class="nl-toggle-btn" @click="enterNlMode" title="Natural language search (✦)">✦</button>
         <button v-if="!nlMode" class="search-btn" @click="() => search()">Run</button>
-        <!-- Autocomplete dropdown (normal mode only) -->
-        <div v-if="!nlMode && acVisible && acItems.length" class="ac-dropdown">
-          <div
-            v-for="(item, i) in acItems"
-            :key="i"
-            class="ac-item"
-            :class="{ 'ac-active': acIndex === i, ['ac-kind-' + item.kind]: true }"
-            @mousedown.prevent="acSelect(item)"
-            @mouseenter="acIndex = i"
-          >
-            <span class="ac-kind-badge mono">{{ item.kind === 'field' ? 'field' : item.kind === 'op' ? 'op' : 'val' }}</span>
-            <span class="ac-label mono">{{ item.label }}</span>
-          </div>
-        </div>
-      </div>
+      </ExploreSearchBox>
 
       <!-- NL mode: chip preview below search bar -->
       <div v-if="nlMode && (nlChips.length || nlSearch)" class="nl-preview">

@@ -1152,9 +1152,44 @@ export interface Tenant {
 }
 
 export interface TenantRetention {
+  last_run?: {
+    finished_at: number
+    success: boolean
+    dry_run: boolean
+    events_deleted: number | null
+  }
+  rule_count?: number
   metrics_days?: number | null
   traces_days?: number | null
   logs_days?: number | null
+}
+
+export interface RetentionTerm {
+  field: 'service_name' | 'url' | 'metadata' | 'metric_name' | 'explore'
+  key?: string
+  op: 'eq' | 'neq' | 'contains' | 'regex' | 'gt' | 'gte' | 'lt' | 'lte'
+  value: string
+}
+
+export interface RetentionMatch extends RetentionTerm {
+  and?: RetentionTerm[]
+}
+
+export interface TenantRetentionRule extends RetentionMatch {
+  signal: 'logs' | 'traces' | 'metrics'
+  retain_days: number
+}
+
+export interface TenantRetentionRules {
+  rules: TenantRetentionRule[]
+  keep_only: {
+    signal: TenantRetentionRule['signal']
+    matches: RetentionMatch[]
+    delete_others_after_days: number
+  }[]
+  limits: Record<TenantRetentionRule['signal'], number>
+  enabled: boolean
+  dry_run: boolean
 }
 
 export interface GlobalRetention {

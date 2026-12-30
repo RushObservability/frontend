@@ -116,6 +116,7 @@ import type {
   Group,
   Tenant,
   TenantRetention,
+  TenantRetentionRules,
   TenantSignals,
   SignalFlags,
   GlobalRetention,
@@ -1733,6 +1734,22 @@ export function useApi() {
     })
   }
 
+  function getTenantRetentionMetadata(id: string, signal: keyof TenantRetentionRules['limits'], lookup?: { key: string } | { field: string; prefix?: string }) {
+    const params = new URLSearchParams({ signal, ...lookup })
+    return request<string[]>(`/tenants/${encodePathSegment(id)}/retention-metadata?${params}`)
+  }
+
+  function getTenantRetentionRules(id: string) {
+    return request<TenantRetentionRules>(`/tenants/${encodePathSegment(id)}/retention-rules`)
+  }
+
+  function setTenantRetentionRules(id: string, policy: Pick<TenantRetentionRules, 'rules' | 'keep_only'>) {
+    return request<TenantRetentionRules>(`/tenants/${encodePathSegment(id)}/retention-rules`, {
+      method: 'PUT',
+      body: JSON.stringify(policy),
+    })
+  }
+
   async function deleteTenantRetention(tenantId: string, signal: string): Promise<void> {
     await request(`/tenants/${encodePathSegment(tenantId)}/retention/${encodePathSegment(signal)}`, { method: 'DELETE' })
   }
@@ -2503,7 +2520,7 @@ export function useApi() {
     listCustomSkills, getCustomSkill, createCustomSkill, updateCustomSkill, deleteCustomSkill,
     getSsoStatus, listSsoProviders, saveSsoProvider, deleteSsoProvider, listIdpGroupMappings, createIdpGroupMapping, updateIdpGroupMapping, deleteIdpGroupMapping, createSetupToken, exchangeSetupToken, validateSetupSession, completeSetupSession,
     listGroups, createGroup, updateGroup, deleteGroup, setGroupTenants, getUserGroups, setUserGroups,
-    listTenants, createTenant, deleteTenant, toggleTenant, setTenantAuthRequired, setTenantIngestAuthRequired, getTenantRetention, setTenantRetention, deleteTenantRetention, getTenantSignals, setTenantSignals, getGlobalRetention, setGlobalRetention,
+    listTenants, createTenant, deleteTenant, toggleTenant, setTenantAuthRequired, setTenantIngestAuthRequired, getTenantRetention, setTenantRetention, deleteTenantRetention, getTenantRetentionMetadata, getTenantRetentionRules, setTenantRetentionRules, getTenantSignals, setTenantSignals, getGlobalRetention, setGlobalRetention,
     listUsers, createUser, deleteUser, changeUserPassword, toggleUser, parseQuery, parsePromql,
     listInvestigationSessions, getInvestigationSession, deleteInvestigationSession, listInvestigationTemplates,
     bubbleUp,
