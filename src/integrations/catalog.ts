@@ -6,26 +6,30 @@ import type { AddonDef } from './types'
 
 export type { AddonDef, AddonPage } from './types'
 
+const gitOpsView = defineAsyncComponent(() => import('../views/GitOpsView.vue'))
+
 export const catalog: AddonDef[] = [
   {
     key: 'argocd',
     label: 'ArgoCD',
+    presentation: { shellClass: 'gitops-shell' },
     icon: '🚀',
     free: true,
     enabledKey: 'rush-argocd-enabled',
     pages: [
-      { key: 'applications', label: 'Applications', component: defineAsyncComponent(() => import('../views/ArgoView.vue')) },
+      { key: 'applications', label: 'Applications', component: gitOpsView },
     ],
   },
   {
     key: 'fluxcd',
     label: 'FluxCD',
+    presentation: { shellClass: 'gitops-shell' },
     icon: '🔁',
     free: true,
     enabledKey: 'rush-fluxcd-enabled',
     pages: [
-      { key: 'workloads', label: 'Workloads', component: defineAsyncComponent(() => import('../views/FluxView.vue')) },
-      { key: 'sources', label: 'Sources', component: defineAsyncComponent(() => import('../views/FluxView.vue')) },
+      { key: 'workloads', label: 'Workloads', component: gitOpsView },
+      { key: 'sources', label: 'Sources', component: gitOpsView },
     ],
   },
   {

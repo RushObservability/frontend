@@ -196,3 +196,27 @@
   .page-tab-groups { grid-template-columns: 1fr; gap: var(--sp-4); }
   .page-tab-groups .page-tab { min-height: 40px; padding-block: 10px; }
 }
+
+.integrations-shell.gitops-shell { padding: 0; }
+.gitops-shell .integrations-main {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+}
+.gitops-shell .integrations-head {
+  margin: 0;
+  border-bottom: 1px solid var(--border-default);
+  align-self: stretch;
+  justify-content: center;
+  padding-right: 24px;
+}
+.gitops-shell .content-title { font-size: 22px; letter-spacing: -.025em; }
+.gitops-shell .head-selects:empty { display: none; }
+.gitops-shell .page-tabs { margin: 0; border-color: var(--border-default); }
+.gitops-shell .page-tab { display: flex; align-items: center; min-height: 50px; font-weight: 600; }
+.gitops-shell .page-tab.active { color: var(--accent-hover); border-color: var(--accent); }
+.gitops-shell .page-body, .gitops-shell .integrations-empty { grid-column: 1 / -1; }
+@media (max-width: 480px) {
+  .gitops-shell .integrations-head { padding-right: 12px; }
+  .gitops-shell .page-tab { padding-inline: 7px; }
+}
