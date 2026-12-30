@@ -96,7 +96,7 @@ function showSpan(id: string) {
 </script>
 
 <template>
-  <div class="trace-inspector" :class="{ 'full-page': page }">
+  <div class="trace-inspector inspector-layout" :class="{ 'full-page': page }">
     <header>
       <router-link v-if="page" class="back" :to="{ name: 'explore', query: { mode: 'traces' } }">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg> Explore
@@ -257,4 +257,5 @@ function showSpan(id: string) {
   </div>
 </template>
 
+<style scoped src="../styles/components/InspectorLayout.css"></style>
 <style scoped src="../styles/components/TraceInspector.css"></style>

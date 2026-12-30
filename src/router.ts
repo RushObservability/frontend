@@ -296,7 +296,7 @@ const router = createRouter({
     {
       path: '/argocd/:name',
       name: 'argocd-detail',
-      component: () => import('./views/ArgoDetailView.vue'),
+      component: () => import('./components/GitOpsInspector.vue'),
       props: true,
     },
     {
@@ -306,7 +306,7 @@ const router = createRouter({
     {
       path: '/fluxcd/:kind/:name',
       name: 'fluxcd-detail',
-      component: () => import('./views/FluxDetailView.vue'),
+      component: () => import('./components/GitOpsInspector.vue'),
       props: true,
     },
     {

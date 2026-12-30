@@ -1,0 +1,62 @@
+.gitops-inspector { background: var(--bg-surface); outline: none; }
+.drawer { height: 100%; overflow-y: auto; overscroll-behavior: contain; }
+.full-page { border: 1px solid var(--border-default); border-radius: 9px; }
+.kind { font-weight: 500; color: var(--text-secondary); border-left: 1px solid var(--border-default); margin-left: 6px; padding-left: 13px; }
+.step, .badges, .condition > div { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.step { gap: 2px; flex-wrap: nowrap; }
+.step button { width: 28px; }
+.step button:disabled { color: var(--border-strong); background: none; cursor: default; }
+.heading { gap: 8px; }
+.copy { width: 28px; }
+.facts b, .condition b, td b { font-weight: 600; color: var(--text-primary); }
+.facts b { margin-left: 3px; }
+[role=alert] { color: var(--danger); margin-top: 6px; }
+.message, pre {
+  border: 1px solid var(--border-subtle); background: var(--bg-raised);
+  border-radius: 6px; padding: 13px 16px; margin: 0 0 20px; white-space: pre-wrap;
+}
+p { margin: 4px 0; line-height: 1.6; white-space: pre-wrap; }
+.link { color: var(--accent-hover); font-size: 12px; min-height: 24px; margin-left: auto; }
+.message .link { margin: 6px 0 0; }
+.link:hover { text-decoration: underline; background: none; color: var(--accent-hover); }
+dl + dl, .images { margin-top: 20px; }
+dd code, .images code, td code { display: block; }
+.revision { align-items: baseline; text-align: left; min-height: 0; justify-content: start; width: 100%; color: var(--text-primary); }
+.revision span { flex: none; white-space: nowrap; margin-left: auto; font-size: 11px; color: var(--accent-hover); }
+.condition { padding: 14px 0; border-bottom: 1px solid var(--border-subtle); }
+.condition:first-child { padding-top: 0; }
+.condition time { margin-left: auto; font-size: 11px; color: var(--text-secondary); }
+.condition p { margin-top: 8px; }
+.gitops-inspector :deep(table) { min-width: 0; }
+.gitops-inspector td { padding: 12px; white-space: normal; vertical-align: top; }
+.gitops-inspector tbody tr:hover td { background: transparent; }
+td:first-child { width: 60%; }
+td p { color: var(--text-primary); }
+ol { margin: 0; padding: 0; list-style: none; }
+li { display: grid; grid-template-columns: minmax(190px, auto) minmax(0, 1fr); gap: 4px 24px; padding: 15px 0; border-bottom: 1px solid var(--border-subtle); }
+li > code { grid-column: 2; color: var(--text-secondary); }
+@container (max-width: 680px) {
+  .identity .kind { display: none; }
+  .revision { gap: 10px; }
+  li { grid-template-columns: minmax(0, 1fr); }
+  li > code { grid-column: 1; }
+  .condition time { margin: 0; }
+  .condition .git-status { white-space: normal; }
+  .gitops-inspector thead { display: none; }
+  .gitops-inspector :deep(table), .gitops-inspector tbody { display: block; }
+  .gitops-inspector tr { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--border-subtle); }
+  .gitops-inspector td { padding: 0; height: auto; border: 0; }
+  td:first-child { width: 100%; }
+}
+@container (max-width: 510px) {
+  .full span { display: none; }
+  .full { padding: 0 7px; }
+  .operation { max-width: calc(100% - 36px); }
+  .badges { flex-basis: 100%; }
+  .message { padding: 12px; }
+  nav { justify-content: flex-start; gap: 15px; }
+  nav button { flex: none; }
+}
+@media (max-width: 760px) {
+  .full-page { margin: -24px -16px 0; border: none; border-radius: 0; }
+}

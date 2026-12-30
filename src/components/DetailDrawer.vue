@@ -12,6 +12,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   close: []
+  keydown: [event: KeyboardEvent]
 }>()
 
 const panel = ref<HTMLElement | null>(null)
@@ -35,7 +36,7 @@ const { handleModalKeydown } = useModalFocus(() => props.open, panel, close)
           aria-modal="true"
           :aria-label="label"
           tabindex="-1"
-          @keydown="handleModalKeydown"
+          @keydown="handleModalKeydown($event); emit('keydown', $event)"
         >
           <slot />
         </section>

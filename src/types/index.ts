@@ -1596,27 +1596,39 @@ export interface ArgoApp {
 export interface ArgoCondition {
   type: string
   message: string
-  last_transition_time: string
+  lastTransitionTime?: string
+  last_transition_time?: string
 }
 
 export interface ArgoResource {
-  group: string
+  group?: string
   kind: string
   name: string
-  namespace: string
-  health_status: string
-  health_message: string
-  sync_status: string
+  namespace?: string
+  health?: { status?: string; message?: string }
+  status?: string
+  health_status?: string
+  health_message?: string
+  sync_status?: string
 }
 
 export interface ArgoHistoryEntry {
   revision: string
   deployed_at: string
   source_repo: string
-  source_path: string
+  source_path?: string
+}
+
+export interface ArgoSource {
+  repo: string
+  path: string
+  chart: string
+  target_revision: string
+  ref?: string
 }
 
 export interface ArgoAppDetail {
+  sources?: ArgoSource[]
   name: string
   project: string
   health_status: string
