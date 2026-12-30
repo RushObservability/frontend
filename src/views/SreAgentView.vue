@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useApi } from '../composables/useApi'
 import type { InvestigationSession, SreAgentModelOption } from '../types'
 import InvestigationPanel from '../components/InvestigationPanel.vue'
+import { useAuth } from '../composables/useAuth'
 import DataTable, { type DataTableColumn } from '../components/DataTable.vue'
 import { formatInvestigationActivity, parseInvestigationTimestamp } from '../lib/investigationTime'
 
@@ -19,6 +20,8 @@ function sessionIdFromRoute(): string {
 const selectedSessionId = ref(sessionIdFromRoute())
 const question = ref(selectedSessionId.value ? 'Saved investigation' : '')
 const started = ref(Boolean(selectedSessionId.value))
+const allowNotebookWrites = ref(false)
+const { canWrite } = useAuth()
 
 // ── Model / thinking pickers (admin-defined policy) ──
 // The user picks a model + thinking level per investigation from the allowed
@@ -188,6 +191,7 @@ function autoResize(e: Event) {
 
 function reset() {
   started.value = false
+  allowNotebookWrites.value = false
   selectedSessionId.value = ''
   question.value = ''
   if (route.name === 'sre-agent-session') {
@@ -296,6 +300,10 @@ function onSessionLoaded(session: InvestigationSession) {
                 @keydown="onKeydown"
                 @input="autoResize"
               ></textarea>
+              <label v-if="canWrite" class="notebook-write-choice">
+                <input v-model="allowNotebookWrites" type="checkbox" />
+                Allow the agent to create or add notebook cells for this turn
+              </label>
               <div class="sre-input-footer">
                 <div class="footer-left">
                   <div class="help-wrap" ref="helpWrapEl">
@@ -424,6 +432,7 @@ function onSessionLoaded(session: InvestigationSession) {
             :initial-session-id="selectedSessionId"
             :model="selectedModel"
             :reasoning-effort="selectedEffort"
+            :allow-notebook-writes="allowNotebookWrites"
             @session-loaded="onSessionLoaded"
             @close="reset"
           />
@@ -549,6 +558,15 @@ function onSessionLoaded(session: InvestigationSession) {
 
 .sre-textarea::placeholder {
   color: var(--text-muted);
+}
+
+.notebook-write-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 18px 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
 .sre-input-footer {

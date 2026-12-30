@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, nextTick, watch, computed, onMounted, onUnmounted } from 'vue'
 import { useApi } from '../composables/useApi'
+import { useAuth } from '../composables/useAuth'
 import { onSessionChanged } from '../composables/authSession'
 import { safeApiErrorMessage } from '../lib/apiError'
 import { formatInvestigationActivity } from '../lib/investigationTime'
@@ -125,6 +126,7 @@ const props = defineProps<{
   model?: string
   /** User-chosen thinking level (validated server-side against the policy). */
   reasoningEffort?: string
+  allowNotebookWrites?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -133,6 +135,7 @@ const emit = defineEmits<{
 }>()
 
 const api = useApi()
+const { canWrite } = useAuth()
 
 // ── Session state ──
 const sessionId = ref('')
@@ -169,6 +172,7 @@ const collapsedResults = ref<Set<string>>(new Set())
 
 // Follow-up input
 const followUpText = ref('')
+const allowFollowUpNotebookWrites = ref(false)
 const sessionActive = computed(() => turns.value.length > 0 && !running.value && done.value)
 const isQuestionPending = computed(() => {
   if (turns.value.length === 0) return false
@@ -503,6 +507,7 @@ async function start(templateId?: string) {
     template_id: templateId || '',
     model: props.model || '',
     reasoning_effort: props.reasoningEffort || '',
+    allow_notebook_writes: props.allowNotebookWrites === true,
   })
 }
 
@@ -529,6 +534,7 @@ async function startFromTemplate(template: InvestigationTemplate) {
     template_id: template.id,
     model: props.model || '',
     reasoning_effort: props.reasoningEffort || '',
+    allow_notebook_writes: props.allowNotebookWrites === true,
   })
 }
 
@@ -537,6 +543,8 @@ async function submitFollowUp() {
   if (!followUpText.value.trim() || running.value) return
   const newQuestion = followUpText.value.trim()
   followUpText.value = ''
+  const allowNotebookWrites = allowFollowUpNotebookWrites.value
+  allowFollowUpNotebookWrites.value = false
 
   // Start a new turn
   turns.value.push({ question: newQuestion, events: [], done: false })
@@ -547,6 +555,7 @@ async function submitFollowUp() {
     question: newQuestion,
     model: props.model || '',
     reasoning_effort: props.reasoningEffort || '',
+    allow_notebook_writes: allowNotebookWrites,
   })
 }
 
@@ -962,6 +971,10 @@ onMounted(async () => {
             {{ isQuestionPending ? 'Reply' : 'Continue investigation' }} →
           </button>
         </div>
+        <label v-if="canWrite" class="notebook-write-choice">
+          <input v-model="allowFollowUpNotebookWrites" type="checkbox" :disabled="running" />
+          Allow the agent to create or add notebook cells for this turn
+        </label>
       </div>
 
       <div v-if="errorMsg && !running" class="investigation-error">
@@ -1592,6 +1605,13 @@ export function addDisplayFields(event: { type: string; text?: string; args?: un
 }
 .followup-input .btn-primary:hover:not(:disabled) {
   background: var(--amber-hover);
+}
+.notebook-write-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 
 /* Error bar */
