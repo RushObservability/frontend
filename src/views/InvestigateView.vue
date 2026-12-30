@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { useRoute } from 'vue-router'
 import InvestigationPanel from '../components/InvestigationPanel.vue'
+import { useAuth } from '../composables/useAuth'
 import { openedInApp } from '../lib/investigateLink'
 
 const route = useRoute()
@@ -12,6 +13,8 @@ const additionalContext = ref((route.query.ctx as string) || '')
 const inApp = openedInApp(window.history.state)
 const started = ref(inApp && !!(eventId.value || question.value))
 const inputQuestion = ref(inApp ? '' : question.value)
+const allowNotebookWrites = ref(false)
+const { canWrite } = useAuth()
 
 function startInvestigation() {
   if (!inputQuestion.value.trim() && !eventId.value) return
@@ -25,6 +28,7 @@ function reset() {
   eventId.value = ''
   additionalContext.value = ''
   inputQuestion.value = ''
+  allowNotebookWrites.value = false
 }
 </script>
 
@@ -52,6 +56,10 @@ function reset() {
         <textarea id="investigation-context" v-model="additionalContext" rows="4"></textarea>
       </div>
       <p v-if="eventId" class="form-group investigate-subtitle">Anomaly event {{ eventId }}</p>
+      <label v-if="canWrite" class="form-group">
+        <input v-model="allowNotebookWrites" type="checkbox" />
+        Allow the agent to create or add notebook cells for this turn
+      </label>
       <button class="btn btn-primary" @click="startInvestigation" :disabled="!inputQuestion.trim() && !eventId">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
@@ -65,6 +73,7 @@ function reset() {
         :event-id="eventId || undefined"
         :question="question || undefined"
         :additional-context="additionalContext || undefined"
+        :allow-notebook-writes="allowNotebookWrites"
         @close="reset"
       />
     </div>
